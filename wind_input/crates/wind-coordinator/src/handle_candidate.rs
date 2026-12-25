@@ -1799,8 +1799,8 @@ impl Coordinator {
             continuous.as_ref().map(|c| &c.lookup),
         );
         // 直接形码也可能与英文整码重合。等形码入列再竞争一次，用户置顶仍在其后。
+        crate::mixed_input::rank_choices(&mut candidates, mixed_choices, english_positions.0);
         self.rerank_english_collisions(&mut candidates, &state.input_buffer, english_positions.0);
-        crate::mixed_input::rank_choices(&mut candidates, mixed_choices);
         let shadow_code = Self::shadow_code_of(state).to_string();
         // Shadow 规则：删除过滤 + 置顶/移动重排。取码口与写端 `candidate_op_scope` 同源
         // （见 `shadow_code_of`），与词频记账的 `freq_code` 刻意不同域，别互相照抄。
@@ -3592,6 +3592,14 @@ impl Coordinator {
     pub(crate) fn freq_code_with(buf: &str, cand: &Candidate, english_by_input: bool) -> String {
         match cand.source {
             CandidateSource::CodeTable => buf.to_string(),
+            // 模糊音/残码候选的 code 留在所打码域，规范读音由引擎另带。
+            // 读写词频共用词典码，避免同一个读音按模糊码和正码各记一份。
+            CandidateSource::Pinyin => cand
+                .meta
+                .learn_code
+                .as_ref()
+                .map(|(code, _)| code.clone())
+                .unwrap_or_else(|| Self::cand_code(buf, cand)),
             // 英文口径可配（内部项 `english_code_scope`）：英文几乎全是前缀匹配，
             // 跨码位共享与码位独立各有道理，尚未定论，先留旋钮。
             CandidateSource::English if english_by_input => buf.to_string(),

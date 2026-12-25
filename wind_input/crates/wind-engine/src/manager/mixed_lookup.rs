@@ -49,28 +49,43 @@ impl EngineManager {
         let Some(reverse) = self.shuangpin_reverse() else {
             return Vec::new();
         };
+        let Some(pinyin) = self.active_engine() else {
+            return Vec::new();
+        };
         let query = input.to_ascii_lowercase();
-        // Compute pair alternatives once per position, not once per search path. Shared-key
-        // readings and the active engine's fuzzy switch supply the allowed syllables.
-        let mut alternatives = vec![Vec::new(); query.len()];
-        for i in 0..query.len().saturating_sub(1) {
-            let pair = &query[i..i + 2];
-            for (syllable, start, end) in self.shuangpin_units(pair) {
-                if start != 0 || end != 2 {
-                    continue;
-                }
-                for sibling in self.fuzzy_siblings(&syllable) {
-                    if let Some(keys) = reverse.encode(&sibling) {
-                        let keys = String::from_utf8_lossy(&keys).into_owned();
-                        if keys != pair && !alternatives[i].contains(&keys) {
-                            alternatives[i].push(keys);
-                        }
+        let alternatives = fuzzy_pair_alternatives(&query, pinyin.as_ref(), &reverse);
+        search_existing(english.as_ref(), &query, &alternatives)
+    }
+}
+
+fn fuzzy_pair_alternatives(
+    query: &str,
+    pinyin: &dyn Engine,
+    reverse: &crate::pinyin::shuangpin::ShuangpinReverse,
+) -> Vec<Vec<String>> {
+    // Compute once per position, not per search path. The converter can already
+    // resolve an invalid literal syllable via an enabled fuzzy initial (zl ->
+    // zhuang). Its resolved syllable must itself be re-encoded (zhuang -> vl);
+    // fuzzy_siblings excludes that syllable and filters the invalid zuang back out.
+    let mut alternatives = vec![Vec::new(); query.len()];
+    for i in 0..query.len().saturating_sub(1) {
+        let pair = &query[i..i + 2];
+        for (syllable, start, end) in pinyin.shuangpin_units(pair) {
+            if start != 0 || end != 2 {
+                continue;
+            }
+            let siblings = pinyin.fuzzy_siblings(&syllable);
+            for reading in std::iter::once(syllable).chain(siblings) {
+                if let Some(keys) = reverse.encode(&reading) {
+                    let keys = String::from_utf8_lossy(&keys).into_owned();
+                    if keys != pair && !alternatives[i].contains(&keys) {
+                        alternatives[i].push(keys);
                     }
                 }
             }
         }
-        search_existing(english.as_ref(), &query, &alternatives)
     }
+    alternatives
 }
 
 fn exact_candidates(engine: &dyn Engine, query: &str) -> Vec<Candidate> {
@@ -390,6 +405,79 @@ mod tests {
             alternatives[i].push(code.to_string());
         }
         search_existing(e, query, &alternatives)
+    }
+
+    fn shuangpin(
+        fuzzy: crate::pinyin::fuzzy::FuzzyConfig,
+    ) -> (crate::pinyin::PinyinEngine, crate::pinyin::shuangpin::ShuangpinReverse) {
+        use crate::pinyin::shuangpin::{Layout, ShuangpinConverter};
+        let layout = Layout::from_toml_str(include_str!(
+            "../../../../../data/schemas/shuangpin/xiaohe.toml"
+        )).unwrap();
+        let mut converter = ShuangpinConverter::new(layout);
+        let reverse = converter.build_reverse();
+        converter.set_fuzzy(&fuzzy);
+        let engine = crate::pinyin::PinyinEngine::new(
+            crate::pinyin::Config::default(),
+            CachedDict::Memory(CodetableDict::empty()),
+        ).with_fuzzy(fuzzy).with_shuangpin(converter);
+        (engine, reverse)
+    }
+
+    #[test]
+    fn converter_resolved_fuzzy_syllable_is_reencoded_for_http_status_code() {
+        let english = engine(&[("htpvltdma", "HTTP状态码", 100)]);
+        let (pinyin, reverse) = shuangpin(crate::pinyin::fuzzy::FuzzyConfig {
+            zh_z: true,
+            ..Default::default()
+        });
+        assert_eq!(pinyin.shuangpin_units("zl")[0].0, "zhuang");
+        assert!(!pinyin.fuzzy_siblings("zhuang").iter().any(|s| s == "zhuang"));
+        let query = "htpzltdma";
+        let alternatives = fuzzy_pair_alternatives(query, &pinyin, &reverse);
+        assert!(alternatives[3].iter().any(|pair| pair == "vl"));
+        let results = search_existing(&english, query, &alternatives);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].text, "HTTP状态码");
+        assert_eq!(results[0].code, "htpvltdma");
+        assert_eq!(results[0].consumed_length, query.len());
+        assert!(results[0].is_fuzzy);
+        assert_eq!(results[0].source, CandidateSource::English);
+        let (off, off_reverse) = shuangpin(Default::default());
+        assert!(search_existing(&english, query,
+            &fuzzy_pair_alternatives(query, &off, &off_reverse)).is_empty());
+        let canonical = "htpvltdma";
+        let exact = search_existing(&english, canonical,
+            &fuzzy_pair_alternatives(canonical, &off, &off_reverse));
+        assert_eq!(exact.len(), 1);
+        assert!(!exact[0].is_fuzzy);
+    }
+
+    #[test]
+    fn resolved_initial_partners_generalize_without_fuzzing_english() {
+        let english = engine(&[
+            ("apiilkz", "API窗口", 100),
+            ("aiulpk", "AI双拼", 100),
+            ("vlvltdma", "vl状态码", 100),
+        ]);
+        let (pinyin, reverse) = shuangpin(crate::pinyin::fuzzy::FuzzyConfig {
+            zh_z: true, ch_c: true, sh_s: true,
+            ..Default::default()
+        });
+        for (query, expected) in [("apiclkz", "API窗口"), ("aislpk", "AI双拼")] {
+            let results = search_existing(&english, query,
+                &fuzzy_pair_alternatives(query, &pinyin, &reverse));
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].text, expected);
+        }
+        let query = "zlvltdma";
+        assert!(search_existing(&english, query,
+            &fuzzy_pair_alternatives(query, &pinyin, &reverse)).is_empty());
+        let query = "vlvltdma";
+        let exact = search_existing(&english, query,
+            &fuzzy_pair_alternatives(query, &pinyin, &reverse));
+        assert_eq!(exact.len(), 1);
+        assert!(!exact[0].is_fuzzy);
     }
 
     #[test]

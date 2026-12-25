@@ -10,8 +10,8 @@ pub(crate) struct Choice {
     whole: bool,
 }
 
-// 仅重排通过过滤的候选。精确中文和快捷短语保留首选，后面仍由用户置顶规则裁决。
-pub(crate) fn rank_choices(pool: &mut [Candidate], choices: Vec<Choice>) {
+// 先确定未学习时的基础位置。整词随后参与调频，分段入口不参与。
+pub(crate) fn rank_choices(pool: &mut [Candidate], choices: Vec<Choice>, position: usize) {
     let mut next = 0;
     for choice in choices {
         let Some(pos) = pool.iter().position(|c| {
@@ -33,7 +33,8 @@ pub(crate) fn rank_choices(pool: &mut [Candidate], choices: Vec<Choice>) {
         } else {
             1
         };
-        let slot = next.max(protected).max(floor).min(pos);
+        let configured = if choice.whole { position.saturating_sub(1) } else { 0 };
+        let slot = next.max(protected).max(floor).max(configured).min(pos);
         pool[slot..=pos].rotate_right(1);
         next = slot + 1;
     }
@@ -322,6 +323,7 @@ mod tests {
                 used: 4,
                 whole: false,
             }],
+            1,
         );
         assert_eq!(pool[0].text, "中文");
         assert_eq!(pool[1].consumed_length, 4);

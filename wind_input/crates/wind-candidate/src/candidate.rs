@@ -75,10 +75,10 @@ pub struct CandidateMeta {
     ///
     /// 两者分家的来源：模糊音命中（敲 `senri`、词典是 `shengri`）、简拼节点（`bzdgailun` →
     /// `buzhidaogailun`）、双拼的全拼降级支路。候选 `code` 必须留用户所打那份
-    /// （`consumed_length` 按 `query.starts_with(&c.code)` 判，preedit 跟随与词频记账也绑它），
+    /// （`consumed_length` 按 `query.starts_with(&c.code)` 判，preedit 跟随也绑它），
     /// 而写进词库的码得是用户下次真能打出来的词典码。边界一并带：模糊命中的 `boundary` 恒 0，
     /// 没有这份真值造出的词进不了简拼索引的正常分组（`abbrev_index::group_of`）。
-    /// 只服务造词，排序/去重/显示不读。
+    /// 造词和拼音候选词频读写用规范码，消费、去重及显示仍用原码。
     #[serde(skip)]
     pub learn_code: Option<(String, u64)>,
     /// 模糊命中走的那条**所打码**（候选 `code`）切分，各音节起点的 bitmask；`0` = 不是模糊

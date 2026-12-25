@@ -377,6 +377,7 @@ fn rerank_english_single_char_collisions(
         if en.source != CandidateSource::English
             || en.meta.from_prefix_complete
             || en.code != lower
+            || en.text.chars().any(wind_engine::encoder::is_han)
             || !recs.get(&en.text).is_some_and(|r| r.count > 0)
         {
             continue;
@@ -413,6 +414,44 @@ fn rerank_english_single_char_collisions(
             .unwrap();
         // 只采用英文的目标位置，不再次重排中文。
         candidates[start + offset..=end].rotate_right(1);
+    }
+}
+
+/// 混合整词的 code 是词典码，不能要求它等于可能带模糊音的输入。
+/// 只比较已落位的整词和相邻的中文首选，不能把可继续输入的片段提到首位。
+fn rerank_mixed_words(
+    candidates: &mut [Candidate],
+    input_len: usize,
+    floor: usize,
+    recs: &std::collections::HashMap<String, wind_store::freq::FreqRecord>,
+    now: i64,
+    profile: wind_store::freq::FreqProfile,
+    promote_prefix: wind_engine::manager::PromotePrefix,
+) {
+    let whole = |c: &Candidate| {
+        c.source == CandidateSource::English
+            && c.consumed_length == input_len
+            && !c.is_partial
+            && !c.is_prefix
+            && c.text.chars().any(wind_engine::encoder::is_han)
+    };
+    let Some(first) = candidates.iter().position(whole) else { return };
+    let mut start = first;
+    if first > floor {
+        let prev = &candidates[first - 1];
+        if prev.source == CandidateSource::Pinyin && !prev.is_phrase && !prev.is_command
+            && !prev.is_partial && !prev.is_prefix
+            && wind_candidate::effective_consumed(prev, input_len) == input_len
+        {
+            start -= 1;
+        }
+    }
+    let end = first + candidates[first..].iter().take_while(|c| whole(c)).count();
+    let group = &mut candidates[start.max(floor).min(end)..end];
+    if group.len() > 1 && group.iter().any(|c| whole(c) && recs.contains_key(&c.text)) {
+        wind_engine::freq_rerank::rerank_pinyin_positional(
+            group, recs, now, profile, promote_prefix, input_len,
+        );
     }
 }
 
@@ -463,15 +502,23 @@ impl crate::coordinator::Coordinator {
             .zip(found)
             .filter_map(|(c, r)| r.filter(|r| r.count > 0).map(|r| (c.text.clone(), r)))
             .collect();
+        let now = crate::coordinator::now_unix_secs();
+        let profile = self.engine_mgr.pinyin_freq_profile();
         rerank_english_single_char_collisions(
             candidates,
             input,
             position.saturating_sub(1),
             &recs,
-            crate::coordinator::now_unix_secs(),
-            self.engine_mgr.pinyin_freq_profile(),
+            now,
+            profile,
             settings.promote_prefix,
         );
+        if !recs.is_empty() && self.engine_mgr.mixed_input_enabled() {
+            rerank_mixed_words(
+                candidates, input.len(), position.saturating_sub(1), &recs,
+                now, profile, settings.promote_prefix,
+            );
+        }
     }
 }
 #[cfg(test)]
