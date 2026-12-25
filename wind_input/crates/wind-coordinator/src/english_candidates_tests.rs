@@ -372,12 +372,20 @@ fn mixed_whole_competes_with_chinese_without_promoting_segments_or_overriding_pi
     let chinese = collision_chinese("维生素从", "weishengsucong");
     let learned = std::collections::HashMap::from([(
         mixed.text.clone(),
-        wind_store::freq::FreqRecord { count: 8, last_used: 1_000_000 },
+        wind_store::freq::FreqRecord {
+            count: 8,
+            last_used: 1_000_000,
+        },
     )]);
     let rank = |list: &mut [Candidate], floor, records: &std::collections::HashMap<_, _>| {
         wind_engine::freq_rerank::rerank_composed(
-            list, records, 1_000_000, wind_store::freq::FreqProfile::default(),
-            wind_engine::manager::PromotePrefix::Single, "wwugsuc", floor,
+            list,
+            records,
+            1_000_000,
+            wind_store::freq::FreqProfile::default(),
+            wind_engine::manager::PromotePrefix::Single,
+            "wwugsuc",
+            floor,
         );
     };
     let mut list = vec![chinese.clone(), mixed.clone()];

@@ -335,15 +335,22 @@ pub fn rerank_composed(
 ) {
     use wind_candidate::CandidateSource::{English, Pinyin};
     let eligible = |c: &Candidate| {
-        if c.is_phrase || c.is_command || c.is_partial || c.is_scope_filtered
+        if c.is_phrase
+            || c.is_command
+            || c.is_partial
+            || c.is_scope_filtered
             || wind_candidate::effective_consumed(c, input.len()) != input.len()
         {
             return false;
         }
         match c.source {
             Pinyin => true,
-            English => !c.meta.from_prefix_complete && !c.is_prefix
-                && (c.code.eq_ignore_ascii_case(input) || c.text.chars().any(crate::encoder::is_han)),
+            English => {
+                !c.meta.from_prefix_complete
+                    && !c.is_prefix
+                    && (c.code.eq_ignore_ascii_case(input)
+                        || c.text.chars().any(crate::encoder::is_han))
+            }
             _ => false,
         }
     };
@@ -351,11 +358,16 @@ pub fn rerank_composed(
         candidates,
         recs,
         |c, pos| {
-            if !eligible(c) { return (pos, 0.0); }
+            if !eligible(c) {
+                return (pos, 0.0);
+            }
             // 已开始最后一个音节的残码并未预测额外音节。真正的长词预测仍受用户设置限制。
-            let prefix = if c.completion_extra_syllables == 0 && promote_prefix == PromotePrefix::Single {
-                PromotePrefix::All
-            } else { promote_prefix };
+            let prefix =
+                if c.completion_extra_syllables == 0 && promote_prefix == PromotePrefix::Single {
+                    PromotePrefix::All
+                } else {
+                    promote_prefix
+                };
             let power = promotion_power(c, recs, now, profile, prefix);
             let mut target = target_position(pos, power);
             if c.source == English {
