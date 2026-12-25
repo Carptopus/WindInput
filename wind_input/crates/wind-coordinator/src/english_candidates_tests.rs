@@ -381,7 +381,7 @@ fn explicit_english_choices_promote_without_changing_case_or_chinese_order() {
         let mut once = base.clone();
         collision_rerank(&mut once, &code, 0, &[(word, 1, 1_000_000)]);
         let once_pos = once.iter().position(|c| c.text == word).unwrap();
-        assert!(once_pos < 4);
+        assert_eq!(once_pos, 2, "一次选择只兑现一次位置提升，不能在本轮递归前移");
         let mut repeated = base;
         collision_rerank(&mut repeated, &code, 0, &[(word, 8, 1_000_000)]);
         assert!(repeated.iter().position(|c| c.text == word).unwrap() < once_pos);
@@ -433,8 +433,12 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
     ));
     std::fs::create_dir_all(root.join("schemas")).unwrap();
+    std::fs::write(root.join("schemas/mini.dict.yaml"),
+        "---\nname: mini\nversion: \"1\"\nsort: by_weight\n...\n甲\tjia\t3000\n乙\tyi\t2000\n").unwrap();
     std::fs::write(root.join("schemas/py_collision.schema.toml"),
-        "[schema]\nid = \"py_collision\"\n[engine]\ntype = \"pinyin\"\n").unwrap();
+        "[schema]\nid = \"py_collision\"\n[engine]\ntype = \"pinyin\"\n\
+         [[dictionaries]]\nid = \"mini\"\npath = \"mini.dict.yaml\"\n\
+         type = \"rime_pinyin\"\ndefault = true\n").unwrap();
     let mut cfg = Config::default();
     cfg.schema.active = "py_collision".into();
     cfg.schema.available = vec!["py_collision".into()];
@@ -444,6 +448,7 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
     let store = Arc::new(Store::open(&root.join("user.redb")).unwrap());
     {
         let coord = Coordinator::new_headless_with_store(cfg.clone(), Some(&root), store.clone());
+        assert_eq!(coord.engine_mgr.current_engine_type(), Some(wind_engine::EngineType::Pinyin));
         for word in ["AI", "ID", "zip"] {
             let cand = collision_english(word);
             for _ in 0..8 {
@@ -459,8 +464,10 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
     drop(store);
     let store = Arc::new(Store::open(&root.join("user.redb")).unwrap());
     let coord = Coordinator::new_headless_with_store(cfg.clone(), Some(&root), store.clone());
+    assert_eq!(coord.engine_mgr.current_engine_type(), Some(wind_engine::EngineType::Pinyin));
     for word in ["AI", "ID", "zip"] {
         let code = word.to_ascii_lowercase();
+        assert_eq!(store.get_freq("pinyin", &code, word).unwrap().unwrap().count, 8);
         let mut cands = vec![collision_chinese("甲", &code), collision_chinese("乙", &code), collision_english(word)];
         coord.rerank_english_collisions(&mut cands, &code, 1);
         assert_eq!(cands[0].text, word);

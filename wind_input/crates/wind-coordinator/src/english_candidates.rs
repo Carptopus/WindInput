@@ -365,8 +365,12 @@ fn rerank_english_single_char_collisions(
     promote_prefix: wind_engine::manager::PromotePrefix,
 ) {
     let lower = input.to_ascii_lowercase();
-    // 从后往前处理，前移不改变尚待处理的英文的下标。
-    for end in (0..candidates.len()).rev() {
+    // 先快照再逆序：实时数组中的英文会前移，重新扫描它的新下标会重复兑现一次偏好。
+    // 后面的英文不能越过前面的英文，因此旋转不影响尚未处理的原下标。
+    let english_positions: Vec<usize> = candidates.iter().enumerate()
+        .filter_map(|(i, c)| (c.source == CandidateSource::English).then_some(i))
+        .collect();
+    for end in english_positions.into_iter().rev() {
         let en = &candidates[end];
         if en.source != CandidateSource::English
             || en.meta.from_prefix_complete

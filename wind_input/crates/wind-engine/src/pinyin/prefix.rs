@@ -84,12 +84,17 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "wind_prefix_fuzzy_{}_{}.dict.yaml", std::process::id(), tag,
         ));
-        let code = if spaced { "sha lu jian ta" } else { "shalujianta" };
+        let word_row = if spaced { "杀戮尖塔\tsha lu jian ta\t1000\n" } else { "" };
         std::fs::write(&path, format!(
-            "---\nname: test\n...\n杀戮尖塔\t{code}\t1000\n你好\tni hao\t900\n散\tsan\t800\n山\tshan\t700\n深蓝\tshen lan\t600\n",
+            "---\nname: test\n...\n{word_row}你好\tni hao\t900\n散\tsan\t800\n山\tshan\t700\n深蓝\tshen lan\t600\n",
         )).unwrap();
-        let dict = CodetableDict::load(&path).unwrap();
+        let mut dict = CodetableDict::load(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
+        if !spaced {
+            // 音节库内的无空格 YAML 码表示“单音节”（boundary=1），不是缺失边界。
+            // 从已有的扁平码导入入口构造真正 boundary=0 的旧数据。
+            dict.merge_single("shalujianta".into(), "杀戮尖塔".into(), 1000, 0);
+        }
         let layout = Layout::from_toml_str(include_str!(
             "../../../../../data/schemas/shuangpin/xiaohe.toml"
         )).unwrap();
@@ -140,10 +145,30 @@ mod tests {
     #[test]
     fn legacy_word_without_boundary_still_recalls_through_fuzzy_prefix() {
         let eng = engine("boundaryless", true, false);
+        let stored = eng.dict.search_with_boundary("shalujianta");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].boundary, 0, "前提：旧数据确实缺少边界");
         let result = eng.convert("salujmt", 30).unwrap();
         let hit = result.candidates.iter().find(|c| c.text == "杀戮尖塔").unwrap();
         assert_eq!(hit.meta.learn_code, Some(("shalujianta".into(), 0)));
         assert_eq!(hit.consumed_length, 7);
+    }
+
+    #[test]
+    fn declared_single_syllable_word_does_not_bypass_fuzzy_prefix_boundaries() {
+        let mut eng = engine("wrong_boundary", true, true);
+        let path = std::env::temp_dir().join(format!(
+            "wind_prefix_wrong_boundary_{}.dict.yaml", std::process::id(),
+        ));
+        std::fs::write(&path,
+            "---\nname: test\n...\n杀戮尖塔\tshalujianta\t1000\n你好\tni hao\t900\n",
+        ).unwrap();
+        eng.dict = CachedDict::Memory(CodetableDict::load(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(eng.dict.search_with_boundary("shalujianta")[0].boundary, 1);
+        let syllables = vec!["sa".into(), "lu".into(), "jian".into()];
+        let hits = eng.prefix_with_fuzzy("salujiant", &syllables, true, false, 30, 4);
+        assert!(!hits.iter().any(|h| h.hit.text == "杀戮尖塔"));
     }
 
     #[test]
