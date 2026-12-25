@@ -36,7 +36,8 @@ jobs:
           path: format.patch
           retention-days: 3
       - name: Candidate regression tests
-        run: cargo test --locked --no-fail-fast --lib -p wind-engine -p wind-coordinator -- pinyin::prefix:: freq_rerank:: english_candidates:: freq_learn_tests:: mixed_lookup:: mixed_input::
+        run: |
+          cargo test --locked --no-fail-fast --lib -p wind-engine -p wind-coordinator -- pinyin::prefix:: freq_rerank:: english_candidates:: freq_learn_tests:: mixed_lookup:: mixed_input::
   core:
     runs-on: windows-2022
     timeout-minutes: 45
