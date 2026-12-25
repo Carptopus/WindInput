@@ -11,6 +11,7 @@ fn phrase_cand(text: &str) -> Candidate {
         text: text.to_string(),
         source: CandidateSource::Phrase,
         is_phrase: true,
+        is_exact_code: true,
         ..Default::default()
     }
 }
@@ -362,6 +363,41 @@ fn collision_english(text: &str) -> Candidate {
     }
 }
 
+#[test]
+fn mixed_whole_competes_with_chinese_without_promoting_segments_or_overriding_pins() {
+    let mut mixed = dict_cand("维生素C");
+    mixed.code = "wwugsuc".into();
+    mixed.is_fuzzy = true;
+    mixed.consumed_length = 7;
+    let chinese = collision_chinese("维生素从", "weishengsucong");
+    let learned = std::collections::HashMap::from([(
+        mixed.text.clone(),
+        wind_store::freq::FreqRecord { count: 8, last_used: 1_000_000 },
+    )]);
+    let rank = |list: &mut [Candidate], floor, records: &std::collections::HashMap<_, _>| {
+        wind_engine::freq_rerank::rerank_composed(
+            list, records, 1_000_000, wind_store::freq::FreqProfile::default(),
+            wind_engine::manager::PromotePrefix::Single, "wwugsuc", floor,
+        );
+    };
+    let mut list = vec![chinese.clone(), mixed.clone()];
+    rank(&mut list, 0, &Default::default());
+    assert_eq!(list[0].text, chinese.text);
+    rank(&mut list, 1, &learned);
+    assert_eq!(list[0].text, chinese.text);
+    rank(&mut list, 0, &learned);
+    assert_eq!(list[0].text, mixed.text);
+    assert_eq!(list[0].code, "wwugsuc");
+    let mut protected = vec![phrase_cand("快捷短语"), mixed.clone()];
+    rank(&mut protected, 0, &learned);
+    assert_eq!(protected[0].text, "快捷短语");
+    mixed.is_partial = true;
+    mixed.consumed_length = 5;
+    let mut partial = vec![chinese, mixed];
+    rank(&mut partial, 0, &learned);
+    assert_eq!(partial[0].text, "维生素从");
+}
+
 fn collision_rerank(
     cands: &mut [Candidate],
     code: &str,
@@ -380,14 +416,14 @@ fn collision_rerank(
             )
         })
         .collect();
-    rerank_english_single_char_collisions(
+    wind_engine::freq_rerank::rerank_composed(
         cands,
-        code,
-        floor,
         &recs,
         1_000_000,
         wind_store::freq::FreqProfile::default(),
         wind_engine::manager::PromotePrefix::Single,
+        code,
+        floor,
     );
 }
 
@@ -581,12 +617,12 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
             collision_chinese("乙", &code),
             collision_english(word),
         ];
-        coord.rerank_english_collisions(&mut cands, &code, 1);
+        coord.rank_composed_candidates(&mut cands, &code, 1);
         assert_eq!(cands[0].text, word);
     }
     cfg.schema.pinyin.frequency.enabled = false;
     let disabled = Coordinator::new_headless_with_store(cfg, Some(&root), store);
     let mut cands = vec![collision_chinese("甲", "ai"), collision_english("AI")];
-    disabled.rerank_english_collisions(&mut cands, "ai", 1);
+    disabled.rank_composed_candidates(&mut cands, "ai", 1);
     assert_eq!(cands[0].text, "甲", "关闭调频后不读取已有偏好");
 }

@@ -1010,7 +1010,8 @@ impl LatticeBuilder {
                 syllables: vec![partial.to_string()],
                 syl_mask: 1,
                 log_prob,
-                canon: Some((partial.to_string(), 1)),
+                // 保留这次前缀命中的读音，不能把落单键当完整造词码。
+                canon: Some((hit.code.clone(), hit.boundary)),
             });
         }
     }

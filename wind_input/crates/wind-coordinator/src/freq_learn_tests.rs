@@ -126,6 +126,97 @@ fn mixed_coord(tag: &str) -> (Arc<Coordinator>, Arc<Store>) {
 /// 整句造词测试统一使用的字数上限（与默认 10 一致；由 `pinyin_coord` 给两条分支同时设定）。
 const LEARN_MAX_LEN: usize = 10;
 
+#[test]
+fn pinyin_frequency_shares_canonical_reading_across_fuzzy_and_complete_codes() {
+    use wind_candidate::Candidate;
+    let dir = std::env::temp_dir().join(format!("wind_cross_code_{}", std::process::id()));
+    let schemas = dir.join("schemas");
+    std::fs::create_dir_all(&schemas).unwrap();
+    std::fs::write(
+        schemas.join("mini.dict.yaml"),
+        "---\nname: mini\nversion: \"1\"\nsort: by_weight\n...\n塔\tta\t1000\n",
+    ).unwrap();
+    std::fs::write(
+        schemas.join("py_cross.schema.toml"),
+        "[schema]\nid = \"py_cross\"\n[engine]\ntype = \"pinyin\"\n\
+         [[dictionaries]]\nid = \"mini\"\npath = \"mini.dict.yaml\"\n\
+         type = \"rime_pinyin\"\ndefault = true\n",
+    ).unwrap();
+    let mut cfg = Config::default();
+    cfg.schema.active = "py_cross".into();
+    cfg.schema.available = vec!["py_cross".into()];
+    cfg.schema.pinyin.frequency.enabled = true;
+    cfg.schema.pinyin.auto_learn.enabled = false;
+    let store = Arc::new(Store::open(&dir.join("user.redb")).unwrap());
+    let c = Coordinator::new_headless_with_store(cfg, Some(&dir), store.clone());
+    assert!(c.engine_mgr.is_pinyin_of("py_cross"));
+    let canonical = "shalujianta";
+    let boundary = (1 << 0) | (1 << 3) | (1 << 5) | (1 << 9);
+    let forms = [("salujmt", true, true), ("ualujmt", false, true),
+        ("salujmta", true, false), ("ualujmta", false, false)];
+    let candidate = |input: &str, fuzzy: bool, prefix: bool| {
+        let mut cand = Candidate {
+            text: "杀戮尖塔".into(),
+            code: if fuzzy { "salujianta".into() } else { canonical.into() },
+            source: CandidateSource::Pinyin,
+            is_fuzzy: fuzzy,
+            is_prefix: prefix,
+            is_promoted_completion: prefix,
+            consumed_length: input.len(),
+            ..Default::default()
+        };
+        if fuzzy {
+            cand.meta.learn_code = Some((canonical.into(), boundary));
+        }
+        cand
+    };
+    for (picked_input, picked_fuzzy, picked_prefix) in forms {
+        store.clear_freq("pinyin").unwrap();
+        let picked = candidate(picked_input, picked_fuzzy, picked_prefix);
+        let key = c.freq_code(picked_input, &picked);
+        assert_eq!(key, canonical);
+        for _ in 0..8 {
+            c.record_selection_cand(&key, &picked);
+        }
+        assert_eq!(store.get_freq("pinyin", canonical, "杀戮尖塔")
+            .unwrap().unwrap().count, 8);
+        assert!(store.get_freq("pinyin", "salujianta", "杀戮尖塔").unwrap().is_none());
+        for (input, fuzzy, prefix) in forms {
+            let wanted = candidate(input, fuzzy, prefix);
+            let mut peer = wanted.clone();
+            peer.text = "其他候选".into();
+            let mut candidates = vec![peer, wanted];
+            c.apply_freq_rerank_in(None, &mut candidates, input);
+            assert_eq!(candidates[0].text, "杀戮尖塔", "{picked_input} -> {input}");
+            assert_eq!(candidates.len(), 2, "其他候选须保留");
+        }
+    }
+}
+
+#[test]
+fn canonical_frequency_keys_preserve_distinct_readings_and_other_sources() {
+    use wind_candidate::Candidate;
+    let mut cand = Candidate {
+        text: "行".into(), code: "xin".into(), source: CandidateSource::Pinyin,
+        ..Default::default()
+    };
+    cand.meta.learn_code = Some(("xing".into(), 1));
+    assert_eq!(Coordinator::freq_code_with("xn", &cand, false), "xing");
+    // 同字另一标准读音依旧独立；没有引擎给的规范码时不猜测纠正原码。
+    cand.code = "hang".into();
+    cand.meta.learn_code = None;
+    assert_eq!(Coordinator::freq_code_with("hh", &cand, false), "hang");
+    cand.code = "xin".into();
+    assert_eq!(Coordinator::freq_code_with("xn", &cand, false), "xin");
+    cand.meta.learn_code = Some(("xing".into(), 1));
+    cand.source = CandidateSource::CodeTable;
+    assert_eq!(Coordinator::freq_code_with("tfhh", &cand, false), "tfhh");
+    cand.source = CandidateSource::English;
+    cand.code = "word".into();
+    assert_eq!(Coordinator::freq_code_with("wo", &cand, false), "word");
+    assert_eq!(Coordinator::freq_code_with("wo", &cand, true), "wo");
+}
+
 /// 拼音方案（active=py_solo）的无头 Coordinator，用于整句造词测试。闸门统一读
 /// `[schema.pinyin.auto_learn]`，只需配这一处。
 ///

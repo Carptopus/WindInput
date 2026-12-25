@@ -4,6 +4,7 @@ use super::profile;
 /// 全部 profile（供顺序单测遍历）。
 const ALL: &[(&str, &[super::Pass])] = &[
     ("MAIN_PRE", profile::MAIN_PRE),
+    ("MAIN_FREQ", profile::MAIN_FREQ),
     ("MAIN_SHADOW", profile::MAIN_SHADOW),
     ("SENTENCE_POOL", profile::SENTENCE_POOL),
     ("COMPLETION_POOL", profile::COMPLETION_POOL),
@@ -41,6 +42,8 @@ fn every_profile_follows_canonical_order() {
 fn main_chain_single_char_runs_before_shadow() {
     assert!(profile::MAIN_PRE.contains(&SingleChar));
     assert!(!profile::MAIN_PRE.contains(&Shadow));
+    assert!(!profile::MAIN_PRE.contains(&FreqRerank));
+    assert!(!profile::DIRECT_AUX_PREFIX.contains(&FreqRerank));
     const SRC: &str = include_str!("handle_candidate.rs");
     let body = &SRC[SRC
         .find("fn build_candidates(")
@@ -52,7 +55,9 @@ fn main_chain_single_char_runs_before_shadow() {
     let shadow = body
         .find("crate::postprocess::profile::MAIN_SHADOW,")
         .expect("主链应经 MAIN_SHADOW");
-    assert!(pre < shadow, "MAIN_PRE 必须先于 MAIN_SHADOW");
+    let aux = body.find("self.apply_direct_aux(").unwrap();
+    let freq = body.find("self.rank_composed_candidates(").unwrap();
+    assert!(pre < aux && aux < freq && freq < shadow);
 }
 
 /// 补全池与整句池走**同一条**过滤链：主列表被滤空后从补全池取一条，不过单字就会

@@ -40,6 +40,79 @@ fn recs(items: &[(&str, u32, i64)]) -> HashMap<String, FreqRecord> {
 const NOW: i64 = 1_700_000_000;
 
 #[test]
+fn composed_choices_share_one_competition_in_both_directions() {
+    let mut aux = pin("鹧", 10);
+    aux.is_direct_aux = true;
+    aux.consumed_length = 3;
+    let mut word = pin("这个", 100);
+    word.is_prefix = true;
+    word.is_fuzzy = true;
+    let mut base = vec![aux, pin("甲", 100), word];
+    let rank = |list: &mut [Candidate], history: &[(&str, u32, i64)]| {
+        rerank_composed(list, &recs(history), NOW, FreqProfile::default(), PromotePrefix::Single, "zeg", 0);
+    };
+    rank(&mut base, &[]);
+    assert_eq!(base[0].text, "鹧");
+    rank(&mut base, &[("这个", 8, NOW)]);
+    assert_eq!(base[0].text, "这个");
+    rank(&mut base, &[("这个", 8, NOW - 20), ("鹧", 4, NOW)]);
+    assert_eq!(base[0].text, "鹧");
+    assert!(base[0].is_direct_aux);
+}
+
+#[test]
+fn composed_history_preserves_segments_and_distant_predictions() {
+    for case in ["partial", "unconsumed", "scope", "prediction", "abbrev", "correction", "english", "mixed"] {
+        let mut choice = pin("乙丙", 1);
+        match case {
+            "partial" => choice.is_partial = true,
+            "unconsumed" => choice.consumed_length = 2,
+            "scope" => choice.is_scope_filtered = true,
+            "prediction" => {choice.is_prefix = true; choice.completion_extra_syllables = 1;}
+            "abbrev" => choice.is_abbrev = true,
+            "correction" => choice.is_corrected = true,
+            "english" | "mixed" => {
+                choice.source = CandidateSource::English;
+                choice.text = if case == "mixed" { "AI助手" } else { "Agent" }.into();
+                choice.code = if case == "mixed" { "aiuouz" } else { "agent" }.into();
+            }
+            _ => unreachable!(),
+        }
+        let name = choice.text.clone();
+        let mut list = vec![pin("甲乙", 100), pin("丙丁", 80), choice];
+        rerank_composed(&mut list, &recs(&[(&name, 50, NOW)]), NOW,
+            FreqProfile::default(), PromotePrefix::Single, "agent", 0);
+        assert_eq!(list[0].text == name, matches!(case, "abbrev" | "correction" | "english" | "mixed"), "{case}");
+    }
+}
+
+#[test]
+fn canonical_frequency_promotes_both_fuzzy_and_literal_trailing_completions() {
+    for fuzzy in [false, true] {
+        let mut wanted = pin("杀戮尖塔", 100);
+        wanted.is_prefix = true;
+        wanted.is_promoted_completion = true;
+        wanted.is_fuzzy = fuzzy;
+        wanted.consumed_length = 7;
+        wanted.code = if fuzzy { "salujianta".into() } else { "shalujianta".into() };
+        if fuzzy {
+            wanted.meta.learn_code = Some(("shalujianta".into(), 1 | (1 << 3) | (1 << 5) | (1 << 9)));
+        }
+        let peer = pin_sentence("杀戮间他", 1000);
+        let original_weight = wanted.weight;
+        let mut candidates = vec![peer, wanted.clone()];
+        rerank_pinyin_positional(&mut candidates, &recs(&[("杀戮尖塔", 8, NOW)]),
+            NOW, FreqProfile::default(), PromotePrefix::Single, 7);
+        assert_eq!(candidates[0].text, "杀戮尖塔");
+        assert_eq!(candidates[0].weight, original_weight);
+        let mut no_record = vec![pin_sentence("杀戮间他", 1000), wanted];
+        rerank_pinyin_positional(&mut no_record, &HashMap::new(),
+            NOW, FreqProfile::default(), PromotePrefix::Single, 7);
+        assert_eq!(no_record[0].text, "杀戮间他", "无记录仍维持基础序");
+    }
+}
+
+#[test]
 fn recent_pinyin_choice_can_overtake_saturated_imported_frequency() {
     // t 是单字前缀，ta 是精确读音；二者都必须能从迁移的高累计次数中学到近期偏好。
     for prefix in [false, true] {

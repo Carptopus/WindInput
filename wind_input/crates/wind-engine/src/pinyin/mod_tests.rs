@@ -1944,14 +1944,35 @@ fn sp_raw_lattice_inner_apostrophe_consumed() {
 }
 
 /// 2c 残码整句：`nihcm` 的 `m` 作待定音节由词库补成「吗」，整句消费 5 键，
-/// 全精确故 `learn_code` 为空。
+/// 造词码取词典补出的完整读音，输入仍只消费 5 键。
 #[test]
 fn sp_raw_lattice_residual_code_sentence() {
     let eng = raw_small_engine("raw_wire_residual");
     let s = raw_sentences(&eng, "nihcm");
     let top = s.iter().find(|x| x.0 == "你好吗").expect("应出整句：{s:?}");
     assert_eq!(top.1, 5, "{s:?}");
-    assert_eq!(top.2, None, "{s:?}");
+    assert_eq!(top.2, Some(("nihaoma".into(), 0)), "旧单字夹具未声明词典边界：{s:?}");
+}
+
+#[test]
+fn residual_sentence_keeps_input_but_learns_completed_dictionary_reading() {
+    let eng = sp_fp_engine(
+        "residual_canonical_reading",
+        &[("是", "shi", 9000), ("不", "bu", 8000), ("你好", "ni hao", 100)],
+        false,
+    ).with_fuzzy(FuzzyConfig { sh_s: true, ..Default::default() });
+    for raw in [false, true] {
+        for (input, typed) in [("sibus", "sibus"), ("uibus", "shibus")] {
+            let r = eng.convert_with_opts(input, 30, ConvertOptions {
+                sp_raw_lattice: raw, ..Default::default()
+            }).unwrap();
+            let hit = r.candidates.iter().find(|c| c.text == "是不是")
+                .unwrap_or_else(|| panic!("{input}, raw={raw}: {:?}", texts(&r)));
+            assert_eq!(hit.code, typed, "保留输入码域");
+            assert_eq!(hit.consumed_length, input.len(), "残码只消费已输入的按键");
+            assert_eq!(hit.meta.learn_code, Some(("shibushi".into(), 1 | (1 << 3) | (1 << 5))));
+        }
+    }
 }
 
 /// 开模糊音时整句的 `learn_code` 是规范码（词库读音），不是击键读出的模糊音。

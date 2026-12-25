@@ -8,7 +8,7 @@
 //!
 //! 「不改 weight」≠「不改顺序」：`rerank_codetable_usedfirst` 的首要键是 `freq_tier`，
 //! 有词频记录时整体压过协调器 `candidate_display_order` 的显示序；`rerank_pinyin_positional`
-//! 则复刻了匹配层级，不跨层提拔。
+//! 则复刻了匹配层级。主拼音候选装配后走 `rerank_composed`，完整解读可跨层竞争。
 //!
 //! 两种语义按引擎类型分流：
 //! - 码表/混输（§3）：永久布尔 used-first，用过的档内上浮、不衰减；首选靠 `ProtectPolicy` 保护。
@@ -256,12 +256,13 @@ pub fn rerank_pinyin_positional(
             c.is_zero_weight_reading = false;
         }
     }
-    rerank_positional_with_recent_ties(
+    rank_positions(
         candidates,
         recs,
-        now,
-        profile,
-        promote_prefix,
+        |c, pos| {
+            let power = promotion_power(c, recs, now, profile, promote_prefix);
+            (target_position(pos, power), power)
+        },
         true,
         // 只锚定精确码短语。整句不锚定：其 weight 已与词库同量纲（`pinyin::sentence_weight`），
         // 锚定会让模糊同码候选选再多次也翻不过它，见 `pinyin_fuzzy_peer_can_overtake_sentence`。
@@ -308,25 +309,70 @@ pub fn rerank_positional<A, L>(
     A: Fn(&Candidate) -> bool,
     L: Fn(&Candidate, &Candidate) -> std::cmp::Ordering,
 {
-    rerank_positional_with_recent_ties(
+    rank_positions(
         candidates,
         recs,
-        now,
-        profile,
-        promote_prefix,
+        |c, pos| {
+            let power = promotion_power(c, recs, now, profile, promote_prefix);
+            (target_position(pos, power), power)
+        },
         false,
         anchored,
         layer_cmp,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn rerank_positional_with_recent_ties<A, L>(
+/// 主拼音列表只在所有来源落位后调一次。初始顺序保留匹配质量、形码和英文布局；
+/// 只有能一次提交本次输入的候选可以凭历史改变该顺序。
+pub fn rerank_composed(
     candidates: &mut [Candidate],
     recs: &HashMap<String, FreqRecord>,
     now: i64,
     profile: FreqProfile,
     promote_prefix: PromotePrefix,
+    input: &str,
+    english_floor: usize,
+) {
+    use wind_candidate::CandidateSource::{English, Pinyin};
+    let eligible = |c: &Candidate| {
+        if c.is_phrase || c.is_command || c.is_partial || c.is_scope_filtered
+            || wind_candidate::effective_consumed(c, input.len()) != input.len()
+        {
+            return false;
+        }
+        match c.source {
+            Pinyin => true,
+            English => !c.meta.from_prefix_complete && !c.is_prefix
+                && (c.code.eq_ignore_ascii_case(input) || c.text.chars().any(crate::encoder::is_han)),
+            _ => false,
+        }
+    };
+    rank_positions(
+        candidates,
+        recs,
+        |c, pos| {
+            if !eligible(c) { return (pos, 0.0); }
+            // 已开始最后一个音节的残码并未预测额外音节。真正的长词预测仍受用户设置限制。
+            let prefix = if c.completion_extra_syllables == 0 && promote_prefix == PromotePrefix::Single {
+                PromotePrefix::All
+            } else { promote_prefix };
+            let power = promotion_power(c, recs, now, profile, prefix);
+            let mut target = target_position(pos, power);
+            if c.source == English {
+                target = target.max(english_floor.min(pos));
+            }
+            (target, power)
+        },
+        true,
+        |c| c.is_phrase && c.is_exact_code,
+        |_, _| std::cmp::Ordering::Equal,
+    );
+}
+
+fn rank_positions<A, L>(
+    candidates: &mut [Candidate],
+    recs: &HashMap<String, FreqRecord>,
+    score: impl Fn(&Candidate, usize) -> (usize, f64),
     recent_ties: bool,
     anchored: A,
     layer_cmp: L,
@@ -344,8 +390,8 @@ fn rerank_positional_with_recent_ties<A, L>(
         .iter()
         .enumerate()
         .map(|(pos, c)| {
-            let power = promotion_power(c, recs, now, profile, promote_prefix);
-            (anchored(c), target_position(pos, power), power)
+            let (target, power) = score(c, pos);
+            (anchored(c), target, power)
         })
         .collect();
 

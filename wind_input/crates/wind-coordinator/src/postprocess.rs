@@ -57,9 +57,9 @@ pub(crate) struct PassOutcome {
 pub(crate) mod profile {
     use super::Pass::{self, *};
 
-    /// 主链调频之前的三步。shadow 要等英文定位、整句块、纠错护顶、直接辅助码之后（见
-    /// `build_candidates`），故单列 [`MAIN_SHADOW`]。
-    pub(crate) const MAIN_PRE: &[Pass] = &[Filter, SingleChar, FreqRerank];
+    /// 主链先过滤。非主拼音路径接 MAIN_FREQ，主拼音在各来源落位后统一调频。
+    pub(crate) const MAIN_PRE: &[Pass] = &[Filter, SingleChar];
+    pub(crate) const MAIN_FREQ: &[Pass] = &[FreqRerank];
     /// 主链收尾的 shadow。
     pub(crate) const MAIN_SHADOW: &[Pass] = &[Shadow];
     /// 整句池：直接拷自引擎结果，不过滤的话切换键能把用户隐藏的、被检索范围滤掉的整句换回来。
@@ -68,7 +68,7 @@ pub(crate) mod profile {
     /// 空码补全池：补进来的候选同样显示在当前码下，用户隐藏的往往正是它。只取一条，不调频。
     pub(crate) const COMPLETION_POOL: &[Pass] = &[Filter, SingleChar, Shadow];
     /// 直接辅助码对前缀单独解码的候选池（`decode_direct_prefix`），口径同主链调频之前。
-    pub(crate) const DIRECT_AUX_PREFIX: &[Pass] = &[Filter, SingleChar, FreqRerank];
+    pub(crate) const DIRECT_AUX_PREFIX: &[Pass] = MAIN_PRE;
     /// 直接辅助码合并命中项前对前缀池做的 shadow（取前缀的 shadow 码）。
     pub(crate) const DIRECT_AUX_MERGE: &[Pass] = &[Shadow];
 
