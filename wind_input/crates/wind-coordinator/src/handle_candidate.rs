@@ -1777,7 +1777,6 @@ impl Coordinator {
             english_positions,
             pinyin_words_lead.then_some(&english_used as &EnglishUsedFn),
         );
-        self.rerank_english_collisions(&mut candidates, &state.input_buffer, english_positions.0);
         // 整句 N-best 块（仅 `sentence_count > 1`）：放在上面两道重排之后、shadow 之前，
         // 理由见 `place_sentence_block`。
         place_sentence_block(
@@ -1799,6 +1798,8 @@ impl Coordinator {
             engine_count >= limit,
             continuous.as_ref().map(|c| &c.lookup),
         );
+        // 直接形码也可能与英文整码重合。等形码入列再竞争一次，用户置顶仍在其后。
+        self.rerank_english_collisions(&mut candidates, &state.input_buffer, english_positions.0);
         crate::mixed_input::rank_choices(&mut candidates, mixed_choices);
         let shadow_code = Self::shadow_code_of(state).to_string();
         // Shadow 规则：删除过滤 + 置顶/移动重排。取码口与写端 `candidate_op_scope` 同源

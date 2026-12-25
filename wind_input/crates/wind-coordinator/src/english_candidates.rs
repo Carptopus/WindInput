@@ -387,8 +387,7 @@ fn rerank_english_single_char_collisions(
             if c.source != CandidateSource::Pinyin
                 || c.is_phrase
                 || c.text.chars().count() != 1
-                || !c.is_common
-                || wind_candidate::source_tier(c, input) > 1
+                || (!c.is_direct_aux && wind_candidate::source_tier(c, input) > 1)
                 || wind_candidate::effective_consumed(c, input.len()) < input.len()
             {
                 break;

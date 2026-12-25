@@ -688,11 +688,23 @@ impl Coordinator {
         let Some(store) = &self.store else {
             return;
         };
-        let hit = self
-            .engine_mgr
-            .write_data_schema_id(owner, cand.source)
+        // 双拼混合整词的临时层与英文共享。整词选中只点查该层，不按当前拼音方案写回。
+        let mixed_word = cand.source == wind_candidate::CandidateSource::English
+            && cand.text.chars().any(wind_engine::encoder::is_han)
+            && self.engine_mgr.mixed_input_enabled();
+        let target = if mixed_word {
+            if !self.engine_mgr.auto_learn_settings().enabled {
+                return;
+            }
+            Some(wind_engine::manager::ENGLISH_SCHEMA.to_owned())
+        } else {
+            self.engine_mgr.write_data_schema_id(owner, cand.source)
+        };
+        let hit = target
             // 英文只认真从临时词库出来的候选：原文格选中时英文自动造词刚写过一条，再点查会记两次。
-            .filter(|schema| cand.meta.is_temp_dict || !self.is_english_data_schema(schema))
+            .filter(|schema| {
+                mixed_word || cand.meta.is_temp_dict || !self.is_english_data_schema(schema)
+            })
             .and_then(|schema| {
                 [cand.meta.store_code.as_deref(), Some(code)]
                     .into_iter()

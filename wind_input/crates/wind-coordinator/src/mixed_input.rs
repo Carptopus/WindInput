@@ -153,6 +153,8 @@ impl Coordinator {
                 }
             }
         }
+        // 中间有可选英文段时，整串原文留作备选，不让整串原文挡住分段入口。
+        splits.sort_by_key(|&(_, used, _)| used == buf.len());
         for (cut, used, explicit) in splits {
             let code = &buf[..cut];
             let typed = &raw[..cut];

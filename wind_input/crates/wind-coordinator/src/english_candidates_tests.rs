@@ -458,6 +458,19 @@ fn english_collision_preserves_phrase_boundaries_position_floor_and_prefixes() {
 }
 
 #[test]
+fn learned_exact_english_competes_with_direct_aux_only_after_selection() {
+    let mut aux = collision_chinese("甲", "jia");
+    aux.is_direct_aux = true;
+    aux.consumed_length = 3;
+    let mut items = vec![aux, collision_english("zip")];
+    collision_rerank(&mut items, "zip", 0, &[]);
+    assert_eq!(items[0].text, "甲");
+    collision_rerank(&mut items, "zip", 0, &[("zip", 8, 1_000_000)]);
+    assert_eq!(items[0].text, "zip");
+    assert!(items[1].is_direct_aux);
+}
+
+#[test]
 fn english_collision_competes_with_recent_chinese_and_loses_stale_preference() {
     let base = vec![
         collision_chinese("甲", "ai"),
