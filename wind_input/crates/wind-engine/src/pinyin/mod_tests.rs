@@ -1953,8 +1953,8 @@ fn sp_raw_lattice_residual_code_sentence() {
     assert_eq!(top.1, 5, "{s:?}");
     assert_eq!(
         top.2,
-        Some(("nihaoma".into(), 0)),
-        "旧单字夹具未声明词典边界：{s:?}"
+        Some(("nihaoma".into(), 1 | (1 << 2) | (1 << 5))),
+        "完整读音应在 ni、hao、ma 的起始位置标记边界：{s:?}"
     );
 }
 
