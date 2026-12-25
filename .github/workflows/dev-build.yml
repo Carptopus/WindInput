@@ -1,0 +1,38 @@
+name: Windows candidate
+on:
+  push:
+    branches: [candidate]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wind_input
+          save-if: ${{ github.ref == 'refs/heads/candidate' }}
+      - name: Build x64 core
+        working-directory: wind_input
+        run: cargo build --locked --release -p wind_service --bin wind_input
+      - name: Stage core and record identity
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item wind_input/target/release/wind_input.exe dist/
+          $hash = (Get-FileHash dist/wind_input.exe).Hash
+          @{commit=$env:GITHUB_SHA; core=$env:GITHUB_SHA; sha256=$hash; file='wind_input.exe'} |
+            ConvertTo-Json | Set-Content dist/manifest.json -Encoding utf8NoBOM
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wind-windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
