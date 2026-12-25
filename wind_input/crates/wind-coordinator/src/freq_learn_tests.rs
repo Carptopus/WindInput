@@ -135,13 +135,15 @@ fn pinyin_frequency_shares_canonical_reading_across_fuzzy_and_complete_codes() {
     std::fs::write(
         schemas.join("mini.dict.yaml"),
         "---\nname: mini\nversion: \"1\"\nsort: by_weight\n...\n塔\tta\t1000\n",
-    ).unwrap();
+    )
+    .unwrap();
     std::fs::write(
         schemas.join("py_cross.schema.toml"),
         "[schema]\nid = \"py_cross\"\n[engine]\ntype = \"pinyin\"\n\
          [[dictionaries]]\nid = \"mini\"\npath = \"mini.dict.yaml\"\n\
          type = \"rime_pinyin\"\ndefault = true\n",
-    ).unwrap();
+    )
+    .unwrap();
     let mut cfg = Config::default();
     cfg.schema.active = "py_cross".into();
     cfg.schema.available = vec!["py_cross".into()];
@@ -152,12 +154,20 @@ fn pinyin_frequency_shares_canonical_reading_across_fuzzy_and_complete_codes() {
     assert!(c.engine_mgr.is_pinyin_of("py_cross"));
     let canonical = "shalujianta";
     let boundary = (1 << 0) | (1 << 3) | (1 << 5) | (1 << 9);
-    let forms = [("salujmt", true, true), ("ualujmt", false, true),
-        ("salujmta", true, false), ("ualujmta", false, false)];
+    let forms = [
+        ("salujmt", true, true),
+        ("ualujmt", false, true),
+        ("salujmta", true, false),
+        ("ualujmta", false, false),
+    ];
     let candidate = |input: &str, fuzzy: bool, prefix: bool| {
         let mut cand = Candidate {
             text: "杀戮尖塔".into(),
-            code: if fuzzy { "salujianta".into() } else { canonical.into() },
+            code: if fuzzy {
+                "salujianta".into()
+            } else {
+                canonical.into()
+            },
             source: CandidateSource::Pinyin,
             is_fuzzy: fuzzy,
             is_prefix: prefix,
@@ -178,9 +188,20 @@ fn pinyin_frequency_shares_canonical_reading_across_fuzzy_and_complete_codes() {
         for _ in 0..8 {
             c.record_selection_cand(&key, &picked);
         }
-        assert_eq!(store.get_freq("pinyin", canonical, "杀戮尖塔")
-            .unwrap().unwrap().count, 8);
-        assert!(store.get_freq("pinyin", "salujianta", "杀戮尖塔").unwrap().is_none());
+        assert_eq!(
+            store
+                .get_freq("pinyin", canonical, "杀戮尖塔")
+                .unwrap()
+                .unwrap()
+                .count,
+            8
+        );
+        assert!(
+            store
+                .get_freq("pinyin", "salujianta", "杀戮尖塔")
+                .unwrap()
+                .is_none()
+        );
         for (input, fuzzy, prefix) in forms {
             let wanted = candidate(input, fuzzy, prefix);
             let mut peer = wanted.clone();
@@ -197,7 +218,9 @@ fn pinyin_frequency_shares_canonical_reading_across_fuzzy_and_complete_codes() {
 fn canonical_frequency_keys_preserve_distinct_readings_and_other_sources() {
     use wind_candidate::Candidate;
     let mut cand = Candidate {
-        text: "行".into(), code: "xin".into(), source: CandidateSource::Pinyin,
+        text: "行".into(),
+        code: "xin".into(),
+        source: CandidateSource::Pinyin,
         ..Default::default()
     };
     cand.meta.learn_code = Some(("xing".into(), 1));

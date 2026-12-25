@@ -33,7 +33,11 @@ pub(crate) fn rank_choices(pool: &mut [Candidate], choices: Vec<Choice>, positio
         } else {
             1
         };
-        let configured = if choice.whole { position.saturating_sub(1) } else { 0 };
+        let configured = if choice.whole {
+            position.saturating_sub(1)
+        } else {
+            0
+        };
         let slot = next.max(protected).max(floor).max(configured).min(pos);
         pool[slot..=pos].rotate_right(1);
         next = slot + 1;

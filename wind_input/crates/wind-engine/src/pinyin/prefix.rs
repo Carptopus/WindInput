@@ -157,9 +157,16 @@ mod tests {
                     assert_eq!(hit.is_some(), expected, "{input}, fuzzy={fuzzy}, raw={raw}");
                     if let Some(hit) = hit {
                         assert_eq!(hit.consumed_length, input.len(), "{input}");
-                        let canonical = hit.meta.learn_code.as_ref()
-                            .map(|(code, _)| code.as_str()).unwrap_or(&hit.code);
-                        assert_eq!(canonical, "shalujianta", "规范读音应跨四种键序一致：{input}");
+                        let canonical = hit
+                            .meta
+                            .learn_code
+                            .as_ref()
+                            .map(|(code, _)| code.as_str())
+                            .unwrap_or(&hit.code);
+                        assert_eq!(
+                            canonical, "shalujianta",
+                            "规范读音应跨四种键序一致：{input}"
+                        );
                         if input.starts_with('s') {
                             assert_eq!(
                                 hit.meta.learn_code.as_ref().map(|c| c.0.as_str()),

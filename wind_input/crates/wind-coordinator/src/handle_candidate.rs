@@ -877,7 +877,13 @@ impl Coordinator {
         code: &str,
         english_position: usize,
     ) {
-        self.rank_from_store(None, candidates, code, Default::default(), Some(english_position.saturating_sub(1)));
+        self.rank_from_store(
+            None,
+            candidates,
+            code,
+            Default::default(),
+            Some(english_position.saturating_sub(1)),
+        );
     }
 
     fn rank_from_store(
@@ -989,8 +995,13 @@ impl Coordinator {
         // 码表分支，会拿到不衰减的布尔 used-first，`promote_prefix` 的防线也随之失效。
         if let Some(floor) = composed_floor {
             wind_engine::freq_rerank::rerank_composed(
-                candidates, &recs, now_unix_secs(), self.engine_mgr.pinyin_freq_profile(),
-                settings.promote_prefix, code, floor,
+                candidates,
+                &recs,
+                now_unix_secs(),
+                self.engine_mgr.pinyin_freq_profile(),
+                settings.promote_prefix,
+                code,
+                floor,
             );
         } else if self.engine_mgr.is_pinyin_of(&active) {
             let profile = self.engine_mgr.pinyin_freq_profile();
@@ -1771,7 +1782,8 @@ impl Coordinator {
         }
         candidates = deduped;
         // 主拼音的快照与前缀重解码都只过滤，形码和英文合入后才计算最终位次。
-        let composed = !via_mixed_pinyin && !self.keypad_active()
+        let composed = !via_mixed_pinyin
+            && !self.keypad_active()
             && self.engine_mgr.current_engine_type() == Some(wind_engine::EngineType::Pinyin);
         self.run_passes(
             state,
@@ -1784,10 +1796,16 @@ impl Coordinator {
             },
         );
         if !composed {
-            self.run_passes(state, &mut candidates, crate::postprocess::profile::MAIN_FREQ,
+            self.run_passes(
+                state,
+                &mut candidates,
+                crate::postprocess::profile::MAIN_FREQ,
                 &crate::postprocess::PassCtx {
-                    owner: None, freq_code: Some(&state.input_buffer), shadow_code: None,
-                });
+                    owner: None,
+                    freq_code: Some(&state.input_buffer),
+                    shadow_code: None,
+                },
+            );
         }
         // 位次下限按方案取；混输分段续转走的是拼音方案，不受约束。
         let english_positions = if via_mixed_pinyin {
@@ -1832,7 +1850,11 @@ impl Coordinator {
         );
         crate::mixed_input::rank_choices(&mut candidates, mixed_choices, english_positions.0);
         if composed {
-            self.rank_composed_candidates(&mut candidates, &state.input_buffer, english_positions.0);
+            self.rank_composed_candidates(
+                &mut candidates,
+                &state.input_buffer,
+                english_positions.0,
+            );
         }
         let shadow_code = Self::shadow_code_of(state).to_string();
         // Shadow 规则：删除过滤 + 置顶/移动重排。取码口与写端 `candidate_op_scope` 同源

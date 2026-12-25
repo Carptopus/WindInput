@@ -409,18 +409,24 @@ mod tests {
 
     fn shuangpin(
         fuzzy: crate::pinyin::fuzzy::FuzzyConfig,
-    ) -> (crate::pinyin::PinyinEngine, crate::pinyin::shuangpin::ShuangpinReverse) {
+    ) -> (
+        crate::pinyin::PinyinEngine,
+        crate::pinyin::shuangpin::ShuangpinReverse,
+    ) {
         use crate::pinyin::shuangpin::{Layout, ShuangpinConverter};
         let layout = Layout::from_toml_str(include_str!(
             "../../../../../data/schemas/shuangpin/xiaohe.toml"
-        )).unwrap();
+        ))
+        .unwrap();
         let mut converter = ShuangpinConverter::new(layout);
         let reverse = converter.build_reverse();
         converter.set_fuzzy(&fuzzy);
         let engine = crate::pinyin::PinyinEngine::new(
             crate::pinyin::Config::default(),
             CachedDict::Memory(CodetableDict::empty()),
-        ).with_fuzzy(fuzzy).with_shuangpin(converter);
+        )
+        .with_fuzzy(fuzzy)
+        .with_shuangpin(converter);
         (engine, reverse)
     }
 
@@ -432,7 +438,12 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(pinyin.shuangpin_units("zl")[0].0, "zhuang");
-        assert!(!pinyin.fuzzy_siblings("zhuang").iter().any(|s| s == "zhuang"));
+        assert!(
+            !pinyin
+                .fuzzy_siblings("zhuang")
+                .iter()
+                .any(|s| s == "zhuang")
+        );
         let query = "htpzltdma";
         let alternatives = fuzzy_pair_alternatives(query, &pinyin, &reverse);
         assert!(alternatives[3].iter().any(|pair| pair == "vl"));
@@ -444,11 +455,20 @@ mod tests {
         assert!(results[0].is_fuzzy);
         assert_eq!(results[0].source, CandidateSource::English);
         let (off, off_reverse) = shuangpin(Default::default());
-        assert!(search_existing(&english, query,
-            &fuzzy_pair_alternatives(query, &off, &off_reverse)).is_empty());
+        assert!(
+            search_existing(
+                &english,
+                query,
+                &fuzzy_pair_alternatives(query, &off, &off_reverse)
+            )
+            .is_empty()
+        );
         let canonical = "htpvltdma";
-        let exact = search_existing(&english, canonical,
-            &fuzzy_pair_alternatives(canonical, &off, &off_reverse));
+        let exact = search_existing(
+            &english,
+            canonical,
+            &fuzzy_pair_alternatives(canonical, &off, &off_reverse),
+        );
         assert_eq!(exact.len(), 1);
         assert!(!exact[0].is_fuzzy);
     }
@@ -461,21 +481,35 @@ mod tests {
             ("vlvltdma", "vl状态码", 100),
         ]);
         let (pinyin, reverse) = shuangpin(crate::pinyin::fuzzy::FuzzyConfig {
-            zh_z: true, ch_c: true, sh_s: true,
+            zh_z: true,
+            ch_c: true,
+            sh_s: true,
             ..Default::default()
         });
         for (query, expected) in [("apiclkz", "API窗口"), ("aislpk", "AI双拼")] {
-            let results = search_existing(&english, query,
-                &fuzzy_pair_alternatives(query, &pinyin, &reverse));
+            let results = search_existing(
+                &english,
+                query,
+                &fuzzy_pair_alternatives(query, &pinyin, &reverse),
+            );
             assert_eq!(results.len(), 1);
             assert_eq!(results[0].text, expected);
         }
         let query = "zlvltdma";
-        assert!(search_existing(&english, query,
-            &fuzzy_pair_alternatives(query, &pinyin, &reverse)).is_empty());
+        assert!(
+            search_existing(
+                &english,
+                query,
+                &fuzzy_pair_alternatives(query, &pinyin, &reverse)
+            )
+            .is_empty()
+        );
         let query = "vlvltdma";
-        let exact = search_existing(&english, query,
-            &fuzzy_pair_alternatives(query, &pinyin, &reverse));
+        let exact = search_existing(
+            &english,
+            query,
+            &fuzzy_pair_alternatives(query, &pinyin, &reverse),
+        );
         assert_eq!(exact.len(), 1);
         assert!(!exact[0].is_fuzzy);
     }
