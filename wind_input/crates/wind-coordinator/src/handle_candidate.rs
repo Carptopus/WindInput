@@ -3199,8 +3199,10 @@ impl Coordinator {
             .map(|s| s.text.as_str())
             .collect();
         // 分段选词回退保留实际大小写，查询串仍用小写。
-        if !state.input_buffer_cased.is_empty() || raw_code.bytes().any(|b| b.is_ascii_uppercase()) {
-            let tail = preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased);
+        if !state.input_buffer_cased.is_empty() || raw_code.bytes().any(|b| b.is_ascii_uppercase())
+        {
+            let tail =
+                preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased);
             state.input_buffer_cased = format!("{}{}", raw_code, tail);
         }
         state.input_buffer = format!("{}{}", raw_code.to_ascii_lowercase(), state.input_buffer);
@@ -3748,7 +3750,11 @@ impl Coordinator {
             candidate_pos,
             wind_store::stats::CommitSource::Candidate,
         );
-        let raw_code = Self::raw_consumed_code(preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased), consumed, partial);
+        let raw_code = Self::raw_consumed_code(
+            preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased),
+            consumed,
+            partial,
+        );
         if partial {
             self.restore_next_word_prev(next_word_prev);
             state.committed_segs.push(CommittedSeg {
@@ -3820,15 +3826,17 @@ impl Coordinator {
             // 英文补空格：本分支是英文方案下选词的唯一出口（空格 / 数字键 / 次三选键 / 修饰键 / 点选 /
             // 越界 overflow 全汇于此），一处接线即可。`partial` 分支不补（上屏的是前半段）；英文引擎
             // 恒不分段，这只是先把语义定死。补在 s2t 之后：提前补会让词级最长匹配断在空格上。
-            if !final_simplified.chars().any(wind_engine::encoder::is_han) && self.english_appends_space(
-                state,
-                cand.source,
-                &cand.text,
-                crate::preedit_cursor::cased_or_buffer(
-                    &state.input_buffer,
-                    &state.input_buffer_cased,
-                ),
-            ) {
+            if !final_simplified.chars().any(wind_engine::encoder::is_han)
+                && self.english_appends_space(
+                    state,
+                    cand.source,
+                    &cand.text,
+                    crate::preedit_cursor::cased_or_buffer(
+                        &state.input_buffer,
+                        &state.input_buffer_cased,
+                    ),
+                )
+            {
                 out.push(' ');
             }
             // 下一轮联想的上文取简体域的完整词，而不是上屏的 `out`：词库前缀检索是简体域的，

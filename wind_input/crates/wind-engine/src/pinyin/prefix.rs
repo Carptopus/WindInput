@@ -25,19 +25,27 @@ impl PinyinEngine {
                 let mut hits = Vec::new();
                 for vowel in ["a", "e", "i", "o", "u"] {
                     hits.extend(self.dict.search_prefix_with_boundary_syllable_capped(
-                        &format!("{prefix}{vowel}"), limit, cap, completed,
+                        &format!("{prefix}{vowel}"),
+                        limit,
+                        cap,
+                        completed,
                     ));
                 }
                 hits.sort_by_key(|h| std::cmp::Reverse(h.weight));
                 hits.truncate(limit);
                 hits
             } else {
-                self.dict.search_prefix_with_boundary_syllable_capped(prefix, limit, cap, completed)
+                self.dict
+                    .search_prefix_with_boundary_syllable_capped(prefix, limit, cap, completed)
             }
         };
         let mut out: Vec<_> = scan(query, completed_len)
             .into_iter()
-            .map(|hit| PrefixHit { hit, is_fuzzy: false, learn_code: None })
+            .map(|hit| PrefixHit {
+                hit,
+                is_fuzzy: false,
+                learn_code: None,
+            })
             .collect();
         // 只展开已完成音节。残码仍是前缀约束，不能把它冒充一个完整音节交给 fuzzy_spans。
         if completed_len == 0 || completed_len == query.len() {
@@ -46,14 +54,22 @@ impl PinyinEngine {
         let completed = &query[..completed_len];
         let mut seen: HashSet<_> = out.iter().map(|h| h.hit.text.clone()).collect();
         for (variant, shapes) in self.fuzzy_codes(
-            completed, syllables, fixed, &self.fuzzy_config, false,
+            completed,
+            syllables,
+            fixed,
+            &self.fuzzy_config,
+            false,
             &|v| self.dict.has_longer_code(v),
         ) {
             let prefix = format!("{variant}{}", &query[completed_len..]);
             for mut hit in scan(&prefix, variant.len()) {
                 let boundary = effective_boundary(&hit.code, hit.boundary, &self.trie);
                 // 词条后半部不参与变体切分比较；但前半部必须与转换出的完整音节逐段一致。
-                let mask = if variant.len() < 64 { (1u64 << variant.len()) - 1 } else { u64::MAX };
+                let mask = if variant.len() < 64 {
+                    (1u64 << variant.len()) - 1
+                } else {
+                    u64::MAX
+                };
                 let Some((edits, typed)) = fuzzy_shape_edits(&shapes, boundary & mask) else {
                     continue;
                 };
@@ -67,7 +83,11 @@ impl PinyinEngine {
                 let tail = boundary.checked_shr(variant.len() as u32).unwrap_or(0);
                 hit.boundary = typed | tail.checked_shl(completed_len as u32).unwrap_or(0);
                 hit.weight = fuzzy_penalized(hit.weight, self.fuzzy_config.penalty_edits(edits));
-                out.push(PrefixHit { hit, is_fuzzy: edits > 0, learn_code: Some(canonical) });
+                out.push(PrefixHit {
+                    hit,
+                    is_fuzzy: edits > 0,
+                    learn_code: Some(canonical),
+                });
             }
         }
         out
@@ -82,9 +102,15 @@ mod tests {
 
     fn engine(tag: &str, fuzzy: bool, spaced: bool) -> PinyinEngine {
         let path = std::env::temp_dir().join(format!(
-            "wind_prefix_fuzzy_{}_{}.dict.yaml", std::process::id(), tag,
+            "wind_prefix_fuzzy_{}_{}.dict.yaml",
+            std::process::id(),
+            tag,
         ));
-        let word_row = if spaced { "杀戮尖塔\tsha lu jian ta\t1000\n" } else { "" };
+        let word_row = if spaced {
+            "杀戮尖塔\tsha lu jian ta\t1000\n"
+        } else {
+            ""
+        };
         std::fs::write(&path, format!(
             "---\nname: test\n...\n{word_row}你好\tni hao\t900\n散\tsan\t800\n山\tshan\t700\n深蓝\tshen lan\t600\n",
         )).unwrap();
@@ -97,8 +123,12 @@ mod tests {
         }
         let layout = Layout::from_toml_str(include_str!(
             "../../../../../data/schemas/shuangpin/xiaohe.toml"
-        )).unwrap();
-        let fz = FuzzyConfig { sh_s: fuzzy, ..Default::default() };
+        ))
+        .unwrap();
+        let fz = FuzzyConfig {
+            sh_s: fuzzy,
+            ..Default::default()
+        };
         let mut converter = ShuangpinConverter::new(layout);
         converter.set_fuzzy(&fz);
         PinyinEngine::new(Config::default(), CachedDict::Memory(dict))
@@ -112,17 +142,26 @@ mod tests {
             let eng = engine(if fuzzy { "on" } else { "off" }, fuzzy, true);
             for raw in [false, true] {
                 for input in ["salujmt", "ualujmt", "salujmta", "ualujmta"] {
-                    let result = eng.convert_with_opts(input, 30, ConvertOptions {
-                        sp_raw_lattice: raw,
-                        ..Default::default()
-                    }).unwrap();
+                    let result = eng
+                        .convert_with_opts(
+                            input,
+                            30,
+                            ConvertOptions {
+                                sp_raw_lattice: raw,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
                     let hit = result.candidates.iter().find(|c| c.text == "杀戮尖塔");
                     let expected = fuzzy || input.starts_with('u');
                     assert_eq!(hit.is_some(), expected, "{input}, fuzzy={fuzzy}, raw={raw}");
                     if let Some(hit) = hit {
                         assert_eq!(hit.consumed_length, input.len(), "{input}");
                         if input.starts_with('s') {
-                            assert_eq!(hit.meta.learn_code.as_ref().map(|c| c.0.as_str()), Some("shalujianta"));
+                            assert_eq!(
+                                hit.meta.learn_code.as_ref().map(|c| c.0.as_str()),
+                                Some("shalujianta")
+                            );
                         }
                     }
                 }
@@ -139,7 +178,13 @@ mod tests {
         assert!(hit.is_fuzzy);
         assert_eq!(hit.hit.code, "salujianta");
         assert_eq!(hit.hit.boundary, (1 << 0) | (1 << 2) | (1 << 4) | (1 << 8));
-        assert_eq!(hit.learn_code, Some(("shalujianta".into(), (1 << 0) | (1 << 3) | (1 << 5) | (1 << 9))));
+        assert_eq!(
+            hit.learn_code,
+            Some((
+                "shalujianta".into(),
+                (1 << 0) | (1 << 3) | (1 << 5) | (1 << 9)
+            ))
+        );
     }
 
     #[test]
@@ -149,7 +194,11 @@ mod tests {
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].boundary, 0, "前提：旧数据确实缺少边界");
         let result = eng.convert("salujmt", 30).unwrap();
-        let hit = result.candidates.iter().find(|c| c.text == "杀戮尖塔").unwrap();
+        let hit = result
+            .candidates
+            .iter()
+            .find(|c| c.text == "杀戮尖塔")
+            .unwrap();
         assert_eq!(hit.meta.learn_code, Some(("shalujianta".into(), 0)));
         assert_eq!(hit.consumed_length, 7);
     }
@@ -158,11 +207,14 @@ mod tests {
     fn declared_single_syllable_word_does_not_bypass_fuzzy_prefix_boundaries() {
         let mut eng = engine("wrong_boundary", true, true);
         let path = std::env::temp_dir().join(format!(
-            "wind_prefix_wrong_boundary_{}.dict.yaml", std::process::id(),
+            "wind_prefix_wrong_boundary_{}.dict.yaml",
+            std::process::id(),
         ));
-        std::fs::write(&path,
+        std::fs::write(
+            &path,
             "---\nname: test\n...\n杀戮尖塔\tshalujianta\t1000\n你好\tni hao\t900\n",
-        ).unwrap();
+        )
+        .unwrap();
         eng.dict = CachedDict::Memory(CodetableDict::load(&path).unwrap());
         std::fs::remove_file(&path).unwrap();
         assert_eq!(eng.dict.search_with_boundary("shalujianta")[0].boundary, 1);

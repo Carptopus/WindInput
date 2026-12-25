@@ -3719,7 +3719,11 @@ impl PinyinEngine {
                 .collect()
         };
         for (hit_idx, (h, distance)) in prefix_hits.into_iter().enumerate() {
-            let prefix::PrefixHit { hit: h, is_fuzzy, learn_code } = h;
+            let prefix::PrefixHit {
+                hit: h,
+                is_fuzzy,
+                learn_code,
+            } = h;
             // `distance` 已在上方经 `effective_boundary` 算好：`boundary == 0` 时直接
             // `count_ones()` 会让多音节词冒充「完全对齐」。
             let demote_to_prefix_layer = if trailing_partial {

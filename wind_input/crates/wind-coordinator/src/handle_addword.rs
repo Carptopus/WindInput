@@ -464,7 +464,12 @@ impl Coordinator {
         if self.learning_suspended() {
             return None;
         }
-        if overlay.is_none() && state.committed_segs.iter().any(|s| s.source == wind_candidate::CandidateSource::English) {
+        if overlay.is_none()
+            && state
+                .committed_segs
+                .iter()
+                .any(|s| s.source == wind_candidate::CandidateSource::English)
+        {
             self.learn_mixed_word(state);
             return None;
         }
@@ -626,10 +631,10 @@ impl Coordinator {
         let mut boundary = 0u64;
         let mut text = String::new();
         for seg in segs {
-            let (part, bits) = seg.learn.as_ref().map_or(
-                (seg.code.as_str(), seg.boundary),
-                |(c, b)| (c.as_str(), *b),
-            );
+            let (part, bits) = seg
+                .learn
+                .as_ref()
+                .map_or((seg.code.as_str(), seg.boundary), |(c, b)| (c.as_str(), *b));
             if !seg.text.chars().all(is_han)
                 || !wind_engine::pinyin::syllable::is_full_pinyin_code(part, bits)
                 || code.len() + part.len() > 64
@@ -649,7 +654,10 @@ impl Coordinator {
         else {
             return;
         };
-        if self.blocked_words_in(&schema).is_some_and(|b| b.contains(&text)) {
+        if self
+            .blocked_words_in(&schema)
+            .is_some_and(|b| b.contains(&text))
+        {
             return;
         }
         self.record_freq_only(Some(owner), &code, &text, CandidateSource::Pinyin);

@@ -247,9 +247,7 @@ pub fn rerank_pinyin_positional(
         // 否则 t 下的低权重字无论选多少次都只能排第九。保留结构前缀真值及词组层级。
         let mut chars = c.text.chars();
         let single_han = chars.next().is_some_and(crate::encoder::is_han) && chars.next().is_none();
-        if c.is_prefix
-            && single_han
-            && promotion_power(c, recs, now, profile, promote_prefix) > 0.0
+        if c.is_prefix && single_han && promotion_power(c, recs, now, profile, promote_prefix) > 0.0
         {
             c.is_promoted_completion = true;
         }
@@ -311,7 +309,14 @@ pub fn rerank_positional<A, L>(
     L: Fn(&Candidate, &Candidate) -> std::cmp::Ordering,
 {
     rerank_positional_with_recent_ties(
-        candidates, recs, now, profile, promote_prefix, false, anchored, layer_cmp,
+        candidates,
+        recs,
+        now,
+        profile,
+        promote_prefix,
+        false,
+        anchored,
+        layer_cmp,
     );
 }
 

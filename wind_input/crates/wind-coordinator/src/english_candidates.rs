@@ -367,7 +367,9 @@ fn rerank_english_single_char_collisions(
     let lower = input.to_ascii_lowercase();
     // 先快照再逆序：实时数组中的英文会前移，重新扫描它的新下标会重复兑现一次偏好。
     // 后面的英文不能越过前面的英文，因此旋转不影响尚未处理的原下标。
-    let english_positions: Vec<usize> = candidates.iter().enumerate()
+    let english_positions: Vec<usize> = candidates
+        .iter()
+        .enumerate()
         .filter_map(|(i, c)| (c.source == CandidateSource::English).then_some(i))
         .collect();
     for end in english_positions.into_iter().rev() {
@@ -406,7 +408,10 @@ fn rerank_english_single_char_collisions(
             |_| false,
             |_, _| std::cmp::Ordering::Equal,
         );
-        let offset = ranked.iter().position(|c| c.source == CandidateSource::English).unwrap();
+        let offset = ranked
+            .iter()
+            .position(|c| c.source == CandidateSource::English)
+            .unwrap();
         // 只采用英文的目标位置，不再次重排中文。
         candidates[start + offset..=end].rotate_right(1);
     }
@@ -427,26 +432,45 @@ impl crate::coordinator::Coordinator {
         let active = self.engine_mgr.active_schema_id();
         let settings = self.engine_mgr.freq_settings_for(&active);
         let Some(store) = &self.store else { return };
-        if !settings.enabled || !candidates.iter().any(|c| c.source == CandidateSource::English) {
+        if !settings.enabled
+            || !candidates
+                .iter()
+                .any(|c| c.source == CandidateSource::English)
+        {
             return;
         }
         let schema = self.engine_mgr.data_schema_id(&active);
-        let eligible: Vec<&Candidate> = candidates.iter().filter(|c| {
-            !c.is_phrase && !settings.excluded_from_freq(c.freq_text())
-                && (c.source == CandidateSource::English || c.source == CandidateSource::Pinyin)
-        }).collect();
-        let keys: Vec<_> = eligible.iter().map(|c| (
-            schema.clone(),
-            Self::freq_code_with(input, c, settings.english_code_by_input),
-            c.freq_text().to_string(),
-        )).collect();
+        let eligible: Vec<&Candidate> = candidates
+            .iter()
+            .filter(|c| {
+                !c.is_phrase
+                    && !settings.excluded_from_freq(c.freq_text())
+                    && (c.source == CandidateSource::English || c.source == CandidateSource::Pinyin)
+            })
+            .collect();
+        let keys: Vec<_> = eligible
+            .iter()
+            .map(|c| {
+                (
+                    schema.clone(),
+                    Self::freq_code_with(input, c, settings.english_code_by_input),
+                    c.freq_text().to_string(),
+                )
+            })
+            .collect();
         let found = store.get_freq_batch(&keys).unwrap_or_default();
-        let recs = eligible.into_iter().zip(found).filter_map(|(c, r)| {
-            r.filter(|r| r.count > 0).map(|r| (c.text.clone(), r))
-        }).collect();
+        let recs = eligible
+            .into_iter()
+            .zip(found)
+            .filter_map(|(c, r)| r.filter(|r| r.count > 0).map(|r| (c.text.clone(), r)))
+            .collect();
         rerank_english_single_char_collisions(
-            candidates, input, position.saturating_sub(1), &recs,
-            crate::coordinator::now_unix_secs(), self.engine_mgr.pinyin_freq_profile(),
+            candidates,
+            input,
+            position.saturating_sub(1),
+            &recs,
+            crate::coordinator::now_unix_secs(),
+            self.engine_mgr.pinyin_freq_profile(),
             settings.promote_prefix,
         );
     }
