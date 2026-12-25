@@ -39,6 +39,108 @@ fn recs(items: &[(&str, u32, i64)]) -> HashMap<String, FreqRecord> {
 
 const NOW: i64 = 1_700_000_000;
 
+#[test]
+fn recent_pinyin_choice_can_overtake_saturated_imported_frequency() {
+    // t 是单字前缀，ta 是精确读音；二者都必须能从迁移的高累计次数中学到近期偏好。
+    for prefix in [false, true] {
+        let build = || {
+            ["他", "她", "它", "塔"]
+                .into_iter()
+                .map(|text| {
+                    let mut c = pin(text, 1000);
+                    c.is_prefix = prefix;
+                    c
+                })
+                .collect::<Vec<_>>()
+        };
+        let old = recs(&[("他", 10000, NOW - 60), ("塔", 1, NOW)]);
+        let mut once = build();
+        rerank_pinyin_positional(
+            &mut once,
+            &old,
+            NOW,
+            FreqProfile::default(),
+            PromotePrefix::Single,
+            2,
+        );
+        assert_eq!(once[0].text, "他", "只选一次仍先爬位，不因最近使用直接跳顶");
+        let learned = recs(&[("他", 10000, NOW - 60), ("塔", 3, NOW)]);
+        let mut repeated = build();
+        rerank_pinyin_positional(
+            &mut repeated,
+            &learned,
+            NOW,
+            FreqProfile::default(),
+            PromotePrefix::Single,
+            2,
+        );
+        assert_eq!(repeated[0].text, "塔");
+        assert!(repeated.iter().any(|c| c.text == "他"), "原有常用中文保留");
+        assert!(repeated.iter().all(|c| c.weight == 1000), "词频不污染权重");
+        let mut off = build();
+        rerank_pinyin_positional(
+            &mut off,
+            &HashMap::new(),
+            NOW,
+            FreqProfile::default(),
+            PromotePrefix::Single,
+            2,
+        );
+        assert_eq!(off[0].text, "他", "无词频仍沿用原始顺序");
+    }
+}
+
+#[test]
+fn learned_single_char_escapes_the_eight_promoted_completion_slots() {
+    let build = || {
+        let mut candidates: Vec<_> = ["他", "她", "它", "天", "同", "听", "太", "特"]
+            .into_iter()
+            .map(|t| {
+                let mut c = pin(t, 1000);
+                c.is_prefix = true;
+                c.is_promoted_completion = true;
+                c
+            })
+            .collect();
+        let mut tower = pin("塔", 100);
+        tower.is_prefix = true;
+        candidates.push(tower);
+        candidates
+    };
+    let history = recs(&[("塔", 10, NOW)]);
+    let mut learned = build();
+    rerank_pinyin_positional(
+        &mut learned,
+        &history,
+        NOW,
+        FreqProfile::default(),
+        PromotePrefix::Single,
+        1,
+    );
+    assert_eq!(learned[0].text, "塔");
+    assert!(learned[0].is_prefix, "结构前缀标记必须保留");
+    let mut disabled = build();
+    rerank_pinyin_positional(
+        &mut disabled,
+        &history,
+        NOW,
+        FreqProfile::default(),
+        PromotePrefix::None,
+        1,
+    );
+    assert_eq!(disabled[8].text, "塔", "关闭补全提升后仍在原层");
+    let mut unseen = build();
+    rerank_pinyin_positional(
+        &mut unseen,
+        &HashMap::new(),
+        NOW,
+        FreqProfile::default(),
+        PromotePrefix::Single,
+        1,
+    );
+    assert_eq!(unseen[8].text, "塔", "没选过的单字不得越层");
+}
+
 fn pin_sentence(text: &str, weight: i32) -> Candidate {
     let mut c = pin(text, weight);
     c.is_sentence = true;

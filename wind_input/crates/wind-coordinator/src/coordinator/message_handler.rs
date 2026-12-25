@@ -1570,6 +1570,17 @@ impl MessageHandler for Coordinator {
         // ── 前缀夺取式模式激活 ──
         // 普通输入累积时，若 input_buffer + 当前键字符 恰好等于某前缀，则夺取进入对应模式。
         // 置于主分派前，确保「补全前缀的那一键」先被截获，不落入普通码表/标点处理。
+        if state.active.is_none()
+            && data.modifiers & MOD_SHORTCUT == 0
+            && state.input_cursor_pos == state.input_buffer.len()
+            && let Some(ch @ ('+' | '#' | '.')) =
+                crate::key_convert::printable_char(data.key_code, data.modifiers & MOD_SHIFT != 0)
+            && self
+                .engine_mgr
+                .mixed_symbol_continuation(&state.input_buffer, ch)
+        {
+            return self.accumulate_code_char(&mut state, ch, ch);
+        }
         if let Some(act) = self.try_prefix_hijack(&mut state, data) {
             return act;
         }
@@ -2128,8 +2139,12 @@ impl MessageHandler for Coordinator {
                 // 反引号不参与英文分词——该谓词只认 VK_QUOTE。
                 {
                     let st = &mut *state;
-                    preedit_cursor::BufEdit::new(&mut st.input_buffer, &mut st.input_cursor_pos)
-                        .insert('\'');
+                    preedit_cursor::BufEdit::new_cased(
+                        &mut st.input_buffer,
+                        &mut st.input_cursor_pos,
+                        &mut st.input_buffer_cased,
+                    )
+                    .insert_cased('\'', '\'');
                 }
                 match self.update_candidates(&mut state) {
                     InputOutcome::AutoCommit(text) => {

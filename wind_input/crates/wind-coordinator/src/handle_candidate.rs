@@ -682,7 +682,7 @@ impl Coordinator {
 
     /// [`Self::record_selection_cased_in`] 的词频半边（不记上屏历史）：一次上屏要记进两个
     /// 桶时（混入的英文候选，见 [`Self::record_selection_cand`]），历史只该记一次。
-    fn record_freq_only(
+    pub(crate) fn record_freq_only(
         &self,
         schema_override: Option<&str>,
         code: &str,
@@ -1721,6 +1721,7 @@ impl Coordinator {
         // 召回词 `natural_order` 接在池尾，排序后落在池尾，正是重排要的 base_pos。
         let recalled = self.english_freq_recall(None, &candidates, &state.input_buffer);
         candidates.extend(recalled);
+        let mixed_choices = self.add_mixed_candidates(state, &mut candidates);
         // 常用字判定必须先于排序：混输的拼音精确档拿 `is_common` 作提档准入条件。
         self.mark_common(&mut candidates);
         // 同文的纠错候选让给非纠错那条（下面的去重留排序靠前者，纠错那条可能更靠前）。
@@ -1803,6 +1804,9 @@ impl Coordinator {
             engine_count >= limit,
             continuous.as_ref().map(|c| &c.lookup),
         );
+        // 直接形码也可能与英文整码重合。等形码入列再竞争一次，用户置顶仍在其后。
+        self.rerank_english_collisions(&mut candidates, &state.input_buffer, english_positions.0);
+        crate::mixed_input::rank_choices(&mut candidates, mixed_choices);
         let shadow_code = Self::shadow_code_of(state).to_string();
         // Shadow 规则：删除过滤 + 置顶/移动重排。取码口与写端 `candidate_op_scope` 同源
         // （见 `shadow_code_of`），与词频记账的 `freq_code` 刻意不同域，别互相照抄。
@@ -3201,11 +3205,14 @@ impl Coordinator {
             .iter()
             .map(|s| s.text.as_str())
             .collect();
-        // 回退段的码并回缓冲前部 → 影子串同步前置（并回的码来自已确认段，恒小写）。
-        if !state.input_buffer_cased.is_empty() {
-            state.input_buffer_cased = format!("{}{}", raw_code, state.input_buffer_cased);
+        // 分段选词回退保留实际大小写，查询串仍用小写。
+        if !state.input_buffer_cased.is_empty() || raw_code.bytes().any(|b| b.is_ascii_uppercase())
+        {
+            let tail =
+                preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased);
+            state.input_buffer_cased = format!("{}{}", raw_code, tail);
         }
-        state.input_buffer = format!("{}{}", raw_code, state.input_buffer);
+        state.input_buffer = format!("{}{}", raw_code.to_ascii_lowercase(), state.input_buffer);
         state.input_cursor_pos = state.input_buffer.len();
         // 缓冲整体换了一段：直接辅助码的前缀快照不再对应任何前缀。
         state.direct_aux_prev = None;
@@ -3750,7 +3757,11 @@ impl Coordinator {
             candidate_pos,
             wind_store::stats::CommitSource::Candidate,
         );
-        let raw_code = Self::raw_consumed_code(&state.input_buffer, consumed, partial);
+        let raw_code = Self::raw_consumed_code(
+            preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased),
+            consumed,
+            partial,
+        );
         if partial {
             self.restore_next_word_prev(next_word_prev);
             state.committed_segs.push(CommittedSeg {
@@ -3822,15 +3833,17 @@ impl Coordinator {
             // 英文补空格：本分支是英文方案下选词的唯一出口（空格 / 数字键 / 次三选键 / 修饰键 / 点选 /
             // 越界 overflow 全汇于此），一处接线即可。`partial` 分支不补（上屏的是前半段）；英文引擎
             // 恒不分段，这只是先把语义定死。补在 s2t 之后：提前补会让词级最长匹配断在空格上。
-            if self.english_appends_space(
-                state,
-                cand.source,
-                &cand.text,
-                crate::preedit_cursor::cased_or_buffer(
-                    &state.input_buffer,
-                    &state.input_buffer_cased,
-                ),
-            ) {
+            if !final_simplified.chars().any(wind_engine::encoder::is_han)
+                && self.english_appends_space(
+                    state,
+                    cand.source,
+                    &cand.text,
+                    crate::preedit_cursor::cased_or_buffer(
+                        &state.input_buffer,
+                        &state.input_buffer_cased,
+                    ),
+                )
+            {
                 out.push(' ');
             }
             // 下一轮联想的上文取简体域的完整词，而不是上屏的 `out`：词库前缀检索是简体域的，

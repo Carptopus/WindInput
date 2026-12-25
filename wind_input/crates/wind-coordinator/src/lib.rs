@@ -77,6 +77,7 @@ pub mod key_gate;
 pub(crate) mod key_resolver;
 pub mod layout;
 pub mod leading_reading;
+mod mixed_input;
 pub mod mode_completion;
 pub mod pipeline;
 pub(crate) mod postprocess;

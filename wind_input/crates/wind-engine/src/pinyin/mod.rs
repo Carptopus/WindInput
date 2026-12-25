@@ -23,6 +23,7 @@ pub mod misread;
 pub mod mixed_abbrev;
 pub mod octagram;
 pub mod parser;
+mod prefix;
 mod raw_lattice;
 pub mod scorer;
 pub mod shuangpin;
@@ -3684,31 +3685,17 @@ impl PinyinEngine {
         } else {
             #[cfg(test)]
             test_hooks::note_step4_prefix_scan();
-            let mut raw = if closed_initial {
-                let mut all = Vec::new();
-                for v in ["a", "e", "i", "o", "u"] {
-                    all.extend(dict.search_prefix_with_boundary_syllable_capped(
-                        &format!("{query}{v}"),
-                        completion_limit,
-                        syllable_cap,
-                        completed_len,
-                    ));
-                }
-                // 五路前缀互不相交；合并后按权重发名额，与单路返回序一致。
-                all.sort_by_key(|h| std::cmp::Reverse(h.weight));
-                all.truncate(completion_limit);
-                all
-            } else {
-                dict.search_prefix_with_boundary_syllable_capped(
-                    query,
-                    completion_limit,
-                    syllable_cap,
-                    completed_len,
-                )
-            };
+            let mut raw = self.prefix_with_fuzzy(
+                query,
+                &syllables,
+                fixed_segmentation,
+                closed_initial,
+                completion_limit,
+                syllable_cap,
+            );
             raw.drain(..)
                 .map(|h| {
-                    let distance = effective_boundary(&h.code, h.boundary, trie)
+                    let distance = effective_boundary(&h.hit.code, h.hit.boundary, trie)
                         .count_ones()
                         .saturating_sub(completed_syls);
                     (h, distance)
@@ -3722,16 +3709,21 @@ impl PinyinEngine {
                 .iter()
                 .enumerate()
                 .filter(|(_, (h, d))| {
-                    h.weight > 0 && *d <= COMPLETION_UNCONDITIONAL_FLOAT_SYLLABLES
+                    h.hit.weight > 0 && *d <= COMPLETION_UNCONDITIONAL_FLOAT_SYLLABLES
                 })
                 .map(|(i, _)| i)
                 .collect();
-            idx.sort_by_key(|&i| std::cmp::Reverse(prefix_hits[i].0.weight));
+            idx.sort_by_key(|&i| std::cmp::Reverse(prefix_hits[i].0.hit.weight));
             idx.into_iter()
                 .take(COMPLETION_NEAR_PROMOTE_LIMIT)
                 .collect()
         };
         for (hit_idx, (h, distance)) in prefix_hits.into_iter().enumerate() {
+            let prefix::PrefixHit {
+                hit: h,
+                is_fuzzy,
+                learn_code,
+            } = h;
             // `distance` 已在上方经 `effective_boundary` 算好：`boundary == 0` 时直接
             // `count_ones()` 会让多音节词冒充「完全对齐」。
             let demote_to_prefix_layer = if trailing_partial {
@@ -3763,13 +3755,14 @@ impl PinyinEngine {
                 h.code,
                 completion_penalized(h.weight, distance),
                 h.order,
-                false,
+                is_fuzzy,
                 true,
                 h.boundary,
                 !demote_to_prefix_layer,
             );
             // 同文已存在时 push_unique 不添加，此时不置位：那条候选不是补全，档位保持 0。
             if candidates.len() > before {
+                candidates[before].meta.learn_code = learn_code;
                 candidates[before].completion_extra_syllables = extra.min(u8::MAX as u32) as u8;
             }
         }

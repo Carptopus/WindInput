@@ -469,6 +469,17 @@ impl Coordinator {
         if self.learning_suspended() {
             return None;
         }
+        if overlay.is_none()
+            && state
+                .committed_segs
+                .iter()
+                .any(|s| s.source == wind_candidate::CandidateSource::English)
+        {
+            self.learn_mixed_word(state);
+            return None;
+        }
+        // 分段选出的完整词与临时造词是两回事：已有词也要记整词偏好，且不受造词开关影响。
+        self.record_composed_pinyin_freq(state, overlay);
         // 单段仅当它是整句解时放行；其余仍要求 ≥2 段。
         if state.committed_segs.len() < 2
             && !(state.committed_segs.len() == 1 && single_is_synthesized)
@@ -606,6 +617,57 @@ impl Coordinator {
         }
     }
 
+    /// 只在整串确认后记分段拼出的完整词；取消组合不会经过这里。
+    /// 不记录历史（各段已记），也不重复计算单段整词的选词频率。
+    fn record_composed_pinyin_freq(&self, state: &State, overlay: Option<&str>) {
+        let segs = &state.committed_segs;
+        if segs.len() < 2 || segs.iter().any(|s| s.source != CandidateSource::Pinyin) {
+            return;
+        }
+        let active = self.engine_mgr.active_schema_id();
+        let owner = overlay.unwrap_or(&active);
+        if !matches!(
+            self.engine_mgr.schema_engine_type(owner).as_deref(),
+            Some("pinyin" | "mixed")
+        ) {
+            return;
+        }
+        let mut code = String::new();
+        let mut boundary = 0u64;
+        let mut text = String::new();
+        for seg in segs {
+            let (part, bits) = seg
+                .learn
+                .as_ref()
+                .map_or((seg.code.as_str(), seg.boundary), |(c, b)| (c.as_str(), *b));
+            if !seg.text.chars().all(is_han)
+                || !wind_engine::pinyin::syllable::is_full_pinyin_code(part, bits)
+                || code.len() + part.len() > 64
+            {
+                return;
+            }
+            boundary |= bits << code.len();
+            code.push_str(part);
+            text.push_str(&seg.text);
+        }
+        if !wind_engine::pinyin::syllable::is_full_pinyin_code(&code, boundary) {
+            return;
+        }
+        let Some(schema) = self
+            .engine_mgr
+            .write_data_schema_id(owner, CandidateSource::Pinyin)
+        else {
+            return;
+        };
+        if self
+            .blocked_words_in(&schema)
+            .is_some_and(|b| b.contains(&text))
+        {
+            return;
+        }
+        self.record_freq_only(Some(owner), &code, &text, CandidateSource::Pinyin);
+    }
+
     /// 6b：选中已有临时词时累加计数、推进晋升。主输入路、临拼整体上屏、快捷输入共用。
     ///
     /// - `owner`：产出该候选的方案（主路传活跃方案，overlay 传它实际用的方案）。
@@ -631,11 +693,23 @@ impl Coordinator {
         let Some(store) = &self.store else {
             return;
         };
-        let hit = self
-            .engine_mgr
-            .write_data_schema_id(owner, cand.source)
+        // 双拼混合整词的临时层与英文共享。整词选中只点查该层，不按当前拼音方案写回。
+        let mixed_word = cand.source == wind_candidate::CandidateSource::English
+            && cand.text.chars().any(wind_engine::encoder::is_han)
+            && self.engine_mgr.mixed_input_enabled();
+        let target = if mixed_word {
+            if !self.engine_mgr.auto_learn_settings().enabled {
+                return;
+            }
+            Some(wind_engine::manager::ENGLISH_SCHEMA.to_owned())
+        } else {
+            self.engine_mgr.write_data_schema_id(owner, cand.source)
+        };
+        let hit = target
             // 英文只认真从临时词库出来的候选：原文格选中时英文自动造词刚写过一条，再点查会记两次。
-            .filter(|schema| cand.meta.is_temp_dict || !self.is_english_data_schema(schema))
+            .filter(|schema| {
+                mixed_word || cand.meta.is_temp_dict || !self.is_english_data_schema(schema)
+            })
             .and_then(|schema| {
                 [cand.meta.store_code.as_deref(), Some(code)]
                     .into_iter()

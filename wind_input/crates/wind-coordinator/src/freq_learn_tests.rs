@@ -133,6 +133,13 @@ const LEARN_MAX_LEN: usize = 10;
 /// 「断言没有」的用例都各配一条反向对照。`data_schema_id` 只读 `schema.toml` 的
 /// `engine.type`，故存储归属仍是 "pinyin"。
 fn pinyin_coord(tag: &str) -> (Arc<Coordinator>, Arc<Store>) {
+    pinyin_coord_with_config(tag, |_| {})
+}
+
+fn pinyin_coord_with_config(
+    tag: &str,
+    configure: impl FnOnce(&mut Config),
+) -> (Arc<Coordinator>, Arc<Store>) {
     use std::io::Write;
     let base_dir = std::env::temp_dir().join(format!("wind_coord_pysolo_{tag}"));
     let schemas = base_dir.join("schemas");
@@ -151,12 +158,161 @@ fn pinyin_coord(tag: &str) -> (Arc<Coordinator>, Arc<Store>) {
     cfg.schema.available = vec!["py_solo".into()];
     cfg.schema.pinyin.auto_learn.enabled = true;
     cfg.schema.pinyin.auto_learn.max_word_length = LEARN_MAX_LEN;
+    configure(&mut cfg);
 
     let db_path = std::env::temp_dir().join(format!("wind_coord_pysolo_{tag}.redb"));
     let _ = std::fs::remove_file(&db_path);
     let store = Arc::new(Store::open(&db_path).unwrap());
     let c = Coordinator::new_headless_with_store(cfg, Some(base_dir.as_path()), Arc::clone(&store));
     (c, store)
+}
+
+#[test]
+fn composed_existing_word_records_frequency_once_without_temp_learning() {
+    use wind_candidate::Candidate;
+    let tag = "composed_existing_frequency";
+    let (c, store) = pinyin_coord_with_config(tag, |cfg| {
+        cfg.schema.pinyin.frequency.enabled = true;
+        cfg.schema.pinyin.auto_learn.enabled = false;
+    });
+    store
+        .add_user_word("pinyin", "nihao", "你好", 1200, 0b101)
+        .unwrap();
+    {
+        let mut st = c.state.lock().unwrap();
+        st.input_buffer = "hc".into();
+        st.committed_text = "你".into();
+        st.committed_segs.push(CommittedSeg {
+            raw_code: "ni".into(),
+            code: "ni".into(),
+            text: "你".into(),
+            source: CandidateSource::Pinyin,
+            boundary: 1,
+            learn: None,
+        });
+        let cand = Candidate {
+            text: "好".into(),
+            code: "hao".into(),
+            source: CandidateSource::Pinyin,
+            boundary: 1,
+            ..Default::default()
+        };
+        let action = c.commit_selected(&mut st, &cand, 0);
+        assert!(
+            matches!(action, wind_bridge::handler::KeyAction::InsertText { ref text, .. } if text == "你好")
+        );
+    }
+    assert_eq!(
+        store
+            .get_freq("pinyin", "nihao", "你好")
+            .unwrap()
+            .unwrap()
+            .count,
+        1
+    );
+    assert_eq!(
+        store
+            .get_freq("pinyin", "hao", "好")
+            .unwrap()
+            .unwrap()
+            .count,
+        1
+    );
+    assert!(store.get_temp_words("pinyin", "nihao").unwrap().is_empty());
+    let path = std::env::temp_dir().join(format!("wind_coord_pysolo_{tag}.redb"));
+    drop(c);
+    drop(store);
+    let reopened = Store::open(path).unwrap();
+    assert_eq!(
+        reopened
+            .get_freq("pinyin", "nihao", "你好")
+            .unwrap()
+            .unwrap()
+            .count,
+        1
+    );
+}
+
+#[test]
+fn composed_frequency_obeys_disabled_and_suspended_learning() {
+    for suspended in [false, true] {
+        let tag = if suspended {
+            "composed_suspended"
+        } else {
+            "composed_disabled"
+        };
+        let (c, store) = pinyin_coord_with_config(tag, |cfg| {
+            cfg.schema.pinyin.frequency.enabled = suspended;
+            cfg.schema.pinyin.frequency.record_always = false;
+        });
+        c.set_learning_suspended(suspended);
+        let mut st = c.state.lock().unwrap();
+        st.committed_segs = [("ni", "你"), ("hao", "好")]
+            .into_iter()
+            .map(|(code, text)| CommittedSeg {
+                raw_code: code.into(),
+                code: code.into(),
+                text: text.into(),
+                source: CandidateSource::Pinyin,
+                boundary: 1,
+                learn: None,
+            })
+            .collect();
+        c.learn_phrase_on_commit(&st, false);
+        assert!(store.get_freq("pinyin", "nihao", "你好").unwrap().is_none());
+    }
+}
+
+#[test]
+fn composed_frequency_uses_canonical_readings_and_rejects_shortcuts() {
+    let (c, store) = pinyin_coord_with_config("composed_canonical", |cfg| {
+        cfg.schema.pinyin.frequency.enabled = true;
+        cfg.schema.pinyin.auto_learn.enabled = false;
+    });
+    let mut st = c.state.lock().unwrap();
+    st.committed_segs = vec![
+        CommittedSeg {
+            raw_code: "uf".into(),
+            code: "sen".into(),
+            text: "生".into(),
+            source: CandidateSource::Pinyin,
+            boundary: 1,
+            learn: Some(("sheng".into(), 1)),
+        },
+        CommittedSeg {
+            raw_code: "ri".into(),
+            code: "ri".into(),
+            text: "日".into(),
+            source: CandidateSource::Pinyin,
+            boundary: 1,
+            learn: None,
+        },
+    ];
+    c.learn_phrase_on_commit(&st, false);
+    assert_eq!(
+        store
+            .get_freq("pinyin", "shengri", "生日")
+            .unwrap()
+            .unwrap()
+            .count,
+        1
+    );
+    assert!(store.get_freq("pinyin", "senri", "生日").unwrap().is_none());
+    // 同样的文本若来自快捷短语，不得借分段组成绕过短语不记频的契约。
+    st.committed_segs[1].source = CandidateSource::Phrase;
+    c.learn_phrase_on_commit(&st, false);
+    assert_eq!(
+        store
+            .get_freq("pinyin", "shengri", "生日")
+            .unwrap()
+            .unwrap()
+            .count,
+        1
+    );
+    // 单段整词已经由选词出口记频，本函数不能重复 +1。
+    st.committed_segs.truncate(1);
+    c.learn_phrase_on_commit(&st, true);
+    assert!(store.get_freq("pinyin", "sheng", "生").unwrap().is_none());
 }
 
 /// 把一整句压成单段 `committed_segs` —— 整句消费整串（`consumed == total` ⇒
