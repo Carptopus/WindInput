@@ -243,17 +243,28 @@ pub fn rerank_pinyin_positional(
     // 零权重读音让位（`Candidate::is_zero_weight_reading`）对用户选过的字不成立：直接退回
     // 精确层再竞争。不靠位置提升捞，因为它在简拼层末尾，减半模型要选很多次才到顶。
     for c in candidates.iter_mut() {
+        // 残声母下仅前八个高权重补全有上浮名额。用户实际选过的单字也应进入同一层竞争，
+        // 否则 t 下的低权重字无论选多少次都只能排第九。保留结构前缀真值及词组层级。
+        let mut chars = c.text.chars();
+        let single_han = chars.next().is_some_and(crate::encoder::is_han) && chars.next().is_none();
+        if c.is_prefix
+            && single_han
+            && promotion_power(c, recs, now, profile, promote_prefix) > 0.0
+        {
+            c.is_promoted_completion = true;
+        }
         if c.is_zero_weight_reading && promotion_power(c, recs, now, profile, promote_prefix) > 0.0
         {
             c.is_zero_weight_reading = false;
         }
     }
-    rerank_positional(
+    rerank_positional_with_recent_ties(
         candidates,
         recs,
         now,
         profile,
         promote_prefix,
+        true,
         // 只锚定精确码短语。整句不锚定：其 weight 已与词库同量纲（`pinyin::sentence_weight`），
         // 锚定会让模糊同码候选选再多次也翻不过它，见 `pinyin_fuzzy_peer_can_overtake_sentence`。
         |c| c.is_phrase && c.is_exact_code,
@@ -299,6 +310,25 @@ pub fn rerank_positional<A, L>(
     A: Fn(&Candidate) -> bool,
     L: Fn(&Candidate, &Candidate) -> std::cmp::Ordering,
 {
+    rerank_positional_with_recent_ties(
+        candidates, recs, now, profile, promote_prefix, false, anchored, layer_cmp,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rerank_positional_with_recent_ties<A, L>(
+    candidates: &mut [Candidate],
+    recs: &HashMap<String, FreqRecord>,
+    now: i64,
+    profile: FreqProfile,
+    promote_prefix: PromotePrefix,
+    recent_ties: bool,
+    anchored: A,
+    layer_cmp: L,
+) where
+    A: Fn(&Candidate) -> bool,
+    L: Fn(&Candidate, &Candidate) -> std::cmp::Ordering,
+{
     let n = candidates.len();
     if n < 2 {
         return;
@@ -325,6 +355,16 @@ pub fn rerank_positional<A, L>(
         }
         layer_cmp(&candidates[a], &candidates[b])
             .then_with(|| meta[a].1.cmp(&meta[b].1)) // 目标位次升序
+            // 同样已升到首位时，让近期明确选择覆盖迁移的累计历史。
+            // 仍需先靠次数爬到目标 0；无有效词频、衰减殆尽和码表策略不受影响。
+            .then_with(|| {
+                if recent_ties && meta[a].1 == 0 && meta[a].2 > 0.0 && meta[b].2 > 0.0 {
+                    let last_used = |i: usize| recs.get(&candidates[i].text).map(|r| r.last_used);
+                    last_used(b).cmp(&last_used(a))
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
             // 同位次按有效强度降序：用得多的在前，无词频者 power = 0 自然靠后。
             .then_with(|| {
                 meta[b]

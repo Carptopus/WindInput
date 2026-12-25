@@ -353,6 +353,100 @@ impl crate::coordinator::Coordinator {
     }
 }
 
+/// 在既有英文落位之后，只让已明确选过的精确英文与紧邻的精确常用单字竞争。
+/// 词组、短语、补全和显式位置下限都是边界；中文之间的相对顺序保持不变。
+fn rerank_english_single_char_collisions(
+    candidates: &mut [Candidate],
+    input: &str,
+    floor: usize,
+    recs: &std::collections::HashMap<String, wind_store::freq::FreqRecord>,
+    now: i64,
+    profile: wind_store::freq::FreqProfile,
+    promote_prefix: wind_engine::manager::PromotePrefix,
+) {
+    let lower = input.to_ascii_lowercase();
+    // 从后往前处理，前移不改变尚待处理的英文的下标。
+    for end in (0..candidates.len()).rev() {
+        let en = &candidates[end];
+        if en.source != CandidateSource::English
+            || en.meta.from_prefix_complete
+            || en.code != lower
+            || !recs.get(&en.text).is_some_and(|r| r.count > 0)
+        {
+            continue;
+        }
+        let mut start = end;
+        while start > floor {
+            let c = &candidates[start - 1];
+            if c.source != CandidateSource::Pinyin
+                || c.is_phrase
+                || c.text.chars().count() != 1
+                || !c.is_common
+                || wind_candidate::source_tier(c, input) > 1
+                || wind_candidate::effective_consumed(c, input.len()) < input.len()
+            {
+                break;
+            }
+            start -= 1;
+        }
+        if start == end {
+            continue;
+        }
+        let mut ranked = candidates[start..=end].to_vec();
+        wind_engine::freq_rerank::rerank_positional(
+            &mut ranked,
+            recs,
+            now,
+            profile,
+            promote_prefix,
+            |_| false,
+            |_, _| std::cmp::Ordering::Equal,
+        );
+        let offset = ranked.iter().position(|c| c.source == CandidateSource::English).unwrap();
+        // 只采用英文的目标位置，不再次重排中文。
+        candidates[start + offset..=end].rotate_right(1);
+    }
+}
+
+impl crate::coordinator::Coordinator {
+    /// 混入拼音列表的英文与单字共享当前拼音词频桶；写端已在正常选词时记录。
+    /// 不向中文词库造英文词，也不把大小写不同的词频合并。
+    pub(crate) fn rerank_english_collisions(
+        &self,
+        candidates: &mut [Candidate],
+        input: &str,
+        position: usize,
+    ) {
+        if self.engine_mgr.current_engine_type() != Some(wind_engine::EngineType::Pinyin) {
+            return;
+        }
+        let active = self.engine_mgr.active_schema_id();
+        let settings = self.engine_mgr.freq_settings_for(&active);
+        let Some(store) = &self.store else { return };
+        if !settings.enabled || !candidates.iter().any(|c| c.source == CandidateSource::English) {
+            return;
+        }
+        let schema = self.engine_mgr.data_schema_id(&active);
+        let eligible: Vec<&Candidate> = candidates.iter().filter(|c| {
+            !c.is_phrase && !settings.excluded_from_freq(c.freq_text())
+                && (c.source == CandidateSource::English || c.source == CandidateSource::Pinyin)
+        }).collect();
+        let keys: Vec<_> = eligible.iter().map(|c| (
+            schema.clone(),
+            Self::freq_code_with(input, c, settings.english_code_by_input),
+            c.freq_text().to_string(),
+        )).collect();
+        let found = store.get_freq_batch(&keys).unwrap_or_default();
+        let recs = eligible.into_iter().zip(found).filter_map(|(c, r)| {
+            r.filter(|r| r.count > 0).map(|r| (c.text.clone(), r))
+        }).collect();
+        rerank_english_single_char_collisions(
+            candidates, input, position.saturating_sub(1), &recs,
+            crate::coordinator::now_unix_secs(), self.engine_mgr.pinyin_freq_profile(),
+            settings.promote_prefix,
+        );
+    }
+}
 #[cfg(test)]
 #[path = "english_candidates_tests.rs"]
 mod tests;

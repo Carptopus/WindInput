@@ -5,6 +5,38 @@ on:
 permissions:
   contents: read
 jobs:
+  regressions:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: wind_input
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wind_input
+          key: tests
+          cache-on-failure: true
+      - name: Record Rust formatting diff
+        run: |
+          cargo fmt -p wind-engine -p wind-coordinator
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --output=../format.patch -- crates/wind-engine crates/wind-coordinator
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rustfmt
+          path: format.patch
+          retention-days: 3
+      - name: Candidate regression tests
+        run: cargo test --locked --no-fail-fast --lib -p wind-engine -p wind-coordinator -- pinyin::prefix:: freq_rerank:: english_candidates:: freq_learn_tests:: mixed_lookup:: mixed_input::
   core:
     runs-on: windows-2022
     timeout-minutes: 45

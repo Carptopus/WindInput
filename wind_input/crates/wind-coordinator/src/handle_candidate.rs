@@ -682,7 +682,7 @@ impl Coordinator {
 
     /// [`Self::record_selection_cased_in`] 的词频半边（不记上屏历史）：一次上屏要记进两个
     /// 桶时（混入的英文候选，见 [`Self::record_selection_cand`]），历史只该记一次。
-    fn record_freq_only(
+    pub(crate) fn record_freq_only(
         &self,
         schema_override: Option<&str>,
         code: &str,
@@ -1776,6 +1776,7 @@ impl Coordinator {
             english_positions,
             pinyin_words_lead.then_some(&english_used as &EnglishUsedFn),
         );
+        self.rerank_english_collisions(&mut candidates, &state.input_buffer, english_positions.0);
         // 整句 N-best 块（仅 `sentence_count > 1`）：放在上面两道重排之后、shadow 之前，
         // 理由见 `place_sentence_block`。
         place_sentence_block(
