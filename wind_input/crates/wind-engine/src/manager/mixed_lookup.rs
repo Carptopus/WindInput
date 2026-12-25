@@ -24,15 +24,16 @@ impl EngineManager {
             return None;
         }
         let english = self.shared_english_engine()?;
-        let query = code.to_ascii_lowercase();
-        exact_candidates(english.as_ref(), &query).into_iter().find(|c| {
-            c.text.chars().any(|ch| ch.is_ascii_alphabetic())
-                && c.text.chars().all(|ch| ch.is_ascii() && !ch.is_ascii_whitespace())
-        }).map(|mut c| {
-            c.source = CandidateSource::English;
-            c.consumed_length = code.len();
-            c
-        })
+        english_segment(english.as_ref(), code)
+    }
+
+    /// Admit punctuation only when an existing English term explains the next symbol.
+    pub fn mixed_symbol_continuation(&self, buffer: &str, ch: char) -> bool {
+        if !symbol_buffer_valid(buffer, ch) || !self.mixed_input_enabled() {
+            return false;
+        }
+        self.shared_english_engine()
+            .is_some_and(|english| symbol_continuation(english.as_ref(), buffer, ch))
     }
 
     /// Recall existing mixed words, including a complete word consuming only an input prefix.
@@ -69,6 +70,63 @@ fn exact_candidates(engine: &dyn Engine, query: &str) -> Vec<Candidate> {
     if !engine.has_full_input_match(query) { return Vec::new(); }
     engine.convert(query, EXACT_LIMIT).map(|r| r.candidates.into_iter()
         .filter(|c| c.code.eq_ignore_ascii_case(query)).collect()).unwrap_or_default()
+}
+
+// The bundled dictionary spells C++/C# as Cpp/Csharp. An alias is only accepted
+// when the returned literal text explains the requested symbols.
+fn symbol_alias(code: &str) -> Option<String> {
+    if !code.contains(['+', '#']) { return None; }
+    Some(code.to_ascii_lowercase().replace('+', "p").replace('#', "sharp"))
+}
+
+fn english_segment(engine: &dyn Engine, code: &str) -> Option<Candidate> {
+    let query = code.to_ascii_lowercase();
+    let mut hits = exact_candidates(engine, &query);
+    if let Some(alias) = symbol_alias(&query) {
+        hits.extend(exact_candidates(engine, &alias).into_iter()
+            .filter(|c| c.text.eq_ignore_ascii_case(code)));
+    }
+    hits.into_iter().find(|c| {
+        c.text.chars().any(|ch| ch.is_ascii_alphabetic())
+            && c.text.chars().all(|ch| ch.is_ascii() && !ch.is_ascii_whitespace())
+    }).map(|mut c| {
+        c.source = CandidateSource::English;
+        c.code = code.to_string();
+        c.consumed_length = code.len();
+        c
+    })
+}
+
+fn symbol_buffer_valid(buffer: &str, ch: char) -> bool {
+    matches!(ch, '+' | '#' | '.')
+        && (1..64).contains(&buffer.len())
+        && buffer.as_bytes()[0].is_ascii_alphabetic()
+        && buffer.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'#' | b'.' | b'_' | b'-'))
+}
+
+fn symbol_continuation(engine: &dyn Engine, buffer: &str, ch: char) -> bool {
+    if !symbol_buffer_valid(buffer, ch) { return false; }
+    let next = format!("{}{ch}", buffer.to_ascii_lowercase());
+    let mut queries = vec![next.clone()];
+    if let Some(alias) = symbol_alias(&next) { queries.push(alias); }
+    queries.into_iter().any(|query| {
+        engine.convert(&query, EXACT_LIMIT).is_ok_and(|r| r.candidates.into_iter().any(|c| {
+            // cp also matches ordinary words; a matching alias alone proves nothing.
+            let text = c.text.to_ascii_lowercase();
+            text.starts_with(&next)
+                && c.text.chars().all(|ch| ch.is_ascii() && !ch.is_ascii_whitespace())
+                && !web_address_like(&text)
+        }))
+    })
+}
+
+fn web_address_like(text: &str) -> bool {
+    text.starts_with("www.") || text.contains(['/', '\\', ':', '@'])
+        || text.rsplit_once('.').is_some_and(|(_, suffix)| {
+            // Ambiguous dot terms with common host suffixes remain ordinary punctuation.
+            matches!(suffix, "com" | "org" | "net" | "edu" | "gov" | "mil" | "int"
+                | "cn" | "uk" | "de" | "jp" | "io" | "ai" | "dev" | "app" | "co" | "me" | "info" | "biz")
+        })
 }
 
 #[derive(Clone)]
@@ -261,5 +319,43 @@ mod tests {
         let results = search(&e, "httpxkyide", &[]);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].consumed_length, 8);
+    }
+
+    #[test]
+    fn symbols_continue_only_literal_terms_found_through_existing_aliases() {
+        let e = engine(&[("cpp", "C++", 100), ("csharp", "C#", 100), ("node.js", "Node.js", 100)]);
+        assert!(symbol_continuation(&e, "c", '+'));
+        assert!(symbol_continuation(&e, "c+", '+'));
+        assert!(symbol_continuation(&e, "C", '#'));
+        assert!(symbol_continuation(&e, "node", '.'));
+        assert!(!symbol_continuation(&e, "c++", '+'));
+        assert!(!symbol_continuation(&e, "c", '.'));
+        assert!(!symbol_continuation(&e, "ordinary", '+'));
+        assert!(!symbol_continuation(&e, "node", '#'));
+        let no_terms = engine(&[("cpp", "Cpp", 100), ("csharp", "Csharp", 100)]);
+        assert!(!symbol_continuation(&no_terms, "c", '+'));
+        assert!(!symbol_continuation(&no_terms, "c", '#'));
+    }
+
+    #[test]
+    fn symbol_guard_leaves_urls_numeric_leads_and_other_keys_alone() {
+        let e = engine(&[("example.com", "example.com", 100), ("www.node.js", "www.node.js", 100), ("3d+", "3D+", 100)]);
+        for (buffer, ch) in [("", '+'), ("3d", '+'), ("+c", '+'), (".node", '.'),
+            ("example", '.'), ("www", '.'), ("https://node", '.'), ("c", '-'), ("c", '=')] {
+            assert!(!symbol_continuation(&e, buffer, ch));
+        }
+    }
+
+    #[test]
+    fn symbol_alias_segment_keeps_literal_code_and_dictionary_text() {
+        let e = engine(&[("cpp", "C++", 100), ("csharp", "C#", 100), ("node.js", "Node.js", 100)]);
+        for (input, text) in [("c++", "C++"), ("c#", "C#"), ("node.js", "Node.js")] {
+            let hit = english_segment(&e, input).unwrap();
+            assert_eq!(hit.text, text);
+            assert_eq!(hit.code, input);
+            assert_eq!(hit.consumed_length, input.len());
+            assert_eq!(hit.source, CandidateSource::English);
+        }
+        assert!(english_segment(&e, "c+").is_none());
     }
 }

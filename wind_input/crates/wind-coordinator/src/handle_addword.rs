@@ -464,6 +464,10 @@ impl Coordinator {
         if self.learning_suspended() {
             return None;
         }
+        if overlay.is_none() && state.committed_segs.iter().any(|s| s.source == wind_candidate::CandidateSource::English) {
+            self.learn_mixed_word(state);
+            return None;
+        }
         // 分段选出的完整词与临时造词是两回事：已有词也要记整词偏好，且不受造词开关影响。
         self.record_composed_pinyin_freq(state, overlay);
         // 单段仅当它是整句解时放行；其余仍要求 ≥2 段。
