@@ -867,6 +867,27 @@ impl Coordinator {
         code: &str,
         extra: std::collections::HashMap<String, FreqRecord>,
     ) {
+        self.rank_from_store(schema_override, candidates, code, extra, None);
+    }
+
+    /// 主拼音完整列表的英文位置下限按界面位次传入。临时模式仍采用各自的分层排序。
+    pub(crate) fn rank_composed_candidates(
+        &self,
+        candidates: &mut [Candidate],
+        code: &str,
+        english_position: usize,
+    ) {
+        self.rank_from_store(None, candidates, code, Default::default(), Some(english_position.saturating_sub(1)));
+    }
+
+    fn rank_from_store(
+        &self,
+        schema_override: Option<&str>,
+        candidates: &mut [Candidate],
+        code: &str,
+        extra: std::collections::HashMap<String, FreqRecord>,
+        composed_floor: Option<usize>,
+    ) {
         let Some(store) = &self.store else {
             return;
         };
@@ -966,7 +987,12 @@ impl Coordinator {
         // 判据必须问归属方案（`is_pinyin_of(&active)`），不是活跃引擎：`freq_settings_for` 的拼音
         // 分支返回的 `strategy` / `protect` 只是占位值。临拼 / mix 的拼音段若在五笔主方案下走进
         // 码表分支，会拿到不衰减的布尔 used-first，`promote_prefix` 的防线也随之失效。
-        if self.engine_mgr.is_pinyin_of(&active) {
+        if let Some(floor) = composed_floor {
+            wind_engine::freq_rerank::rerank_composed(
+                candidates, &recs, now_unix_secs(), self.engine_mgr.pinyin_freq_profile(),
+                settings.promote_prefix, code, floor,
+            );
+        } else if self.engine_mgr.is_pinyin_of(&active) {
             let profile = self.engine_mgr.pinyin_freq_profile();
             // 位置提升模型：候选按位次前移、不比权重，故无需引擎的量纲基准。
             // 依赖入参已按 `candidate_display_order` 排好（base_pos 取的是入参下标）；
@@ -1744,10 +1770,9 @@ impl Coordinator {
             deduped.push(c);
         }
         candidates = deduped;
-        // 检索范围过滤 → 单字输入 → 用户词频重排（`MAIN_PRE` 链）。
-        // - 单字位置钉在 shadow 之前：shadow 的位次记的是用户所见的列表。
-        // - 自动补充的候选（`is_scope_filtered`，恒在末尾）排除在重排之外：码表侧 used-first
-        //   不衰减，误选一次就会永久顶到常用字前面。
+        // 主拼音的快照与前缀重解码都只过滤，形码和英文合入后才计算最终位次。
+        let composed = !via_mixed_pinyin && !self.keypad_active()
+            && self.engine_mgr.current_engine_type() == Some(wind_engine::EngineType::Pinyin);
         self.run_passes(
             state,
             &mut candidates,
@@ -1758,8 +1783,13 @@ impl Coordinator {
                 shadow_code: None,
             },
         );
-        // 英文候选定位，必须在词频重排之后（那是最后一道整体排序），在 shadow 之前（用户置顶保留
-        // 最终话语权）。位次下限按方案取；混输分段续转走的是拼音方案，不受约束。
+        if !composed {
+            self.run_passes(state, &mut candidates, crate::postprocess::profile::MAIN_FREQ,
+                &crate::postprocess::PassCtx {
+                    owner: None, freq_code: Some(&state.input_buffer), shadow_code: None,
+                });
+        }
+        // 位次下限按方案取；混输分段续转走的是拼音方案，不受约束。
         let english_positions = if via_mixed_pinyin {
             (1, 1)
         } else {
@@ -1770,7 +1800,10 @@ impl Coordinator {
             && self.engine_mgr.current_engine_type()
                 == Some(wind_engine::engine::EngineType::Pinyin);
         let input_code = state.input_buffer.clone();
-        let english_used = |english: &[Candidate]| self.english_used_before(english, &input_code);
+        let english_used = |english: &[Candidate]| {
+            (!composed || !self.engine_mgr.freq_settings().enabled)
+                && self.english_used_before(english, &input_code)
+        };
         place_english_after_common_exact(
             &mut candidates,
             &state.input_buffer,
@@ -1787,10 +1820,9 @@ impl Coordinator {
                 self.active_sentence_count()
             },
         );
-        // 纠错候选不占首选（D6）：放在全部重排之后、shadow 之前——用户置顶仍有最终话语权。
+        // 只保护默认首选，允许用户实际选择过的完整解读靠词频提升。
         wind_candidate::protect_top_from_corrected(&mut candidates, input_str.len());
-        // 直接辅助码（双拼，末 1～2 位自动当辅码）：命中项并入主候选。钉在全部重排之后、shadow 之前
-        // （设计 §6）：放重排之前会被重新排走；放进 `update_candidates` 会在翻页扩容时丢失命中项。
+        // 直接辅助码必须在 build_candidates 内合入，翻页扩容才不会丢失命中项。
         self.apply_direct_aux(
             state,
             &mut candidates,
@@ -1798,9 +1830,10 @@ impl Coordinator {
             engine_count >= limit,
             continuous.as_ref().map(|c| &c.lookup),
         );
-        // 直接形码也可能与英文整码重合。等形码入列再竞争一次，用户置顶仍在其后。
         crate::mixed_input::rank_choices(&mut candidates, mixed_choices, english_positions.0);
-        self.rerank_english_collisions(&mut candidates, &state.input_buffer, english_positions.0);
+        if composed {
+            self.rank_composed_candidates(&mut candidates, &state.input_buffer, english_positions.0);
+        }
         let shadow_code = Self::shadow_code_of(state).to_string();
         // Shadow 规则：删除过滤 + 置顶/移动重排。取码口与写端 `candidate_op_scope` 同源
         // （见 `shadow_code_of`），与词频记账的 `freq_code` 刻意不同域，别互相照抄。

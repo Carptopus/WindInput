@@ -11,6 +11,7 @@ fn phrase_cand(text: &str) -> Candidate {
         text: text.to_string(),
         source: CandidateSource::Phrase,
         is_phrase: true,
+        is_exact_code: true,
         ..Default::default()
     }
 }
@@ -374,9 +375,9 @@ fn mixed_whole_competes_with_chinese_without_promoting_segments_or_overriding_pi
         wind_store::freq::FreqRecord { count: 8, last_used: 1_000_000 },
     )]);
     let rank = |list: &mut [Candidate], floor, records: &std::collections::HashMap<_, _>| {
-        rerank_mixed_words(
-            list, 7, floor, records, 1_000_000, wind_store::freq::FreqProfile::default(),
-            wind_engine::manager::PromotePrefix::Single,
+        wind_engine::freq_rerank::rerank_composed(
+            list, records, 1_000_000, wind_store::freq::FreqProfile::default(),
+            wind_engine::manager::PromotePrefix::Single, "wwugsuc", floor,
         );
     };
     let mut list = vec![chinese.clone(), mixed.clone()];
@@ -415,14 +416,14 @@ fn collision_rerank(
             )
         })
         .collect();
-    rerank_english_single_char_collisions(
+    wind_engine::freq_rerank::rerank_composed(
         cands,
-        code,
-        floor,
         &recs,
         1_000_000,
         wind_store::freq::FreqProfile::default(),
         wind_engine::manager::PromotePrefix::Single,
+        code,
+        floor,
     );
 }
 
@@ -616,12 +617,12 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
             collision_chinese("乙", &code),
             collision_english(word),
         ];
-        coord.rerank_english_collisions(&mut cands, &code, 1);
+        coord.rank_composed_candidates(&mut cands, &code, 1);
         assert_eq!(cands[0].text, word);
     }
     cfg.schema.pinyin.frequency.enabled = false;
     let disabled = Coordinator::new_headless_with_store(cfg, Some(&root), store);
     let mut cands = vec![collision_chinese("甲", "ai"), collision_english("AI")];
-    disabled.rerank_english_collisions(&mut cands, "ai", 1);
+    disabled.rank_composed_candidates(&mut cands, "ai", 1);
     assert_eq!(cands[0].text, "甲", "关闭调频后不读取已有偏好");
 }

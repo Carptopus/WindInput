@@ -147,13 +147,32 @@ fn raw_nodes_tail_key_partial() {
     b.add_partial_final_raw(keys, 4, &partial, &dict(WORDS), &mut nodes);
     let m = find(&nodes, "吗").expect("残码节点");
     assert_eq!((m.start, m.end, m.syl_mask), (4, 5, 1));
-    assert_eq!(m.canon, Some(("m".to_string(), 1)));
+    assert_eq!(m.canon, Some(("ma".to_string(), 0)));
     // 小鹤 `u` 作声母是 sh：残码按全拼声母补。
     let keys = "nihcu";
     let mut nodes = b.build_raw(keys, &conv.pair_edges(keys), &dict(WORDS), None, true);
     let words = &[("shi", "是", 9000)];
     b.add_partial_final_raw(keys, 4, "sh", &dict(words), &mut nodes);
     assert!(find(&nodes, "是").is_some());
+}
+
+#[test]
+fn partial_nodes_take_polyphonic_reading_from_each_prefix_hit() {
+    let dictionary = dict(&[("zhong", "重", 100), ("chong", "重", 200)]);
+    let builder = LatticeBuilder::new();
+    for (partial, canonical) in [("z", "zhong"), ("c", "chong")] {
+        // 同一个字的读音只由本次词典前缀命中决定，不由字形或另一读音的权重决定。
+        let mut flat = vec![Vec::new(); 2];
+        builder.add_partial_final_nodes(partial, 0, &dictionary, &mut flat);
+        let node = find(&flat, "重").unwrap();
+        assert_eq!((node.start, node.end, node.syl_mask), (0, 1, 1));
+        assert_eq!(node.canon, Some((canonical.into(), 0)));
+        let mut raw = vec![Vec::new(); 2];
+        builder.add_partial_final_raw(partial, 0, partial, &dictionary, &mut raw);
+        let node = find(&raw, "重").unwrap();
+        assert_eq!((node.start, node.end, node.syl_mask), (0, 1, 1));
+        assert_eq!(node.canon, Some((canonical.into(), 0)));
+    }
 }
 
 /// 整句终点须恰为末槽终点；末槽含紧随的 `'`。

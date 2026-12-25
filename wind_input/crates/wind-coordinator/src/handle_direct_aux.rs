@@ -7,11 +7,11 @@
 //! - 门卫（§4）：主输入路、双拼、`enabled` + `direct`、前缀恰好切成完整双拼音节、辅码来源
 //!   就绪（未就绪 → 本键原样、派后台构建）；
 //! - 前缀候选：优先取 [`DirectAuxPrev`] 快照，否则对前缀单独调一次引擎（无状态），走与主候选
-//!   同一条加工链，故命中项之间的顺序就是用户单打前缀时看到的顺序；
+//!   同一条过滤链，合入主列表后统一调频；
 //! - 标记：命中项的 `consumed_length` 改成整串（上屏连辅码一起吃掉），`code` 保留前缀的拼音码
 //!   （调频与学习记在前缀下）；组码区形态存 `direct_aux_body`。
 //!
-//! 调用点钉在 `build_candidates` 的 `apply_shadow` 之前、全部重排之后：翻页扩容只重跑
+//! 调用点钉在 `build_candidates` 的主拼音调频和 `apply_shadow` 之前：翻页扩容只重跑
 //! `build_candidates`，放到 `update_candidates` 会在翻页时丢失。
 
 use crate::aux_code_source::AuxLookupNow;

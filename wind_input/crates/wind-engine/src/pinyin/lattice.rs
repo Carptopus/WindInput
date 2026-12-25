@@ -319,7 +319,7 @@ pub struct LatticeNode {
     /// - 简拼节点（系统 / 用户）：回查出的完整全拼与它的真值边界——击键字母 `bzd` 不是
     ///   能再打出来的码；
     /// - 精确命中为 `None`（规范码即所打码 `input[start..end]` 那一段，边界即 `syl_mask`，
-    ///   零分配）；残码节点也为 `None`（补出的字读什么是预测，造词码保留所打字母）。
+    ///   零分配）；残码节点取本次前缀命中的完整词典码，不从字形反猜读音。
     ///
     /// 只服务一件事：整句候选的 `Candidate::meta.learn_code`。整句的 `code` 必须是所打码
     /// （`consumed_length` / 分步上屏绑在它上面），而单段整句上屏造词时要写的是用户下次真能
@@ -1080,8 +1080,8 @@ impl LatticeBuilder {
                 syllables: vec![partial.to_string()],
                 syl_mask: 1,
                 log_prob,
-                // 残码位不填：见 `LatticeNode::canon`，残码整句的造词口径不在本字段范围。
-                canon: None,
+                // 补全的读音来自当前命中，输入跨度仍只消费残码。
+                canon: Some((hit.code, hit.boundary)),
             });
         }
     }
