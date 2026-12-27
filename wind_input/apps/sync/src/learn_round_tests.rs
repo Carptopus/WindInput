@@ -152,6 +152,63 @@ fn two_devices_counts_add_up() {
     assert_eq!(freq(&bb), Some(7));
 }
 
+#[test]
+fn preference_freq_syncs_and_stays_cleared() {
+    const REL: &str = "preference/freq.table.yaml";
+    let b = MemBackend::new();
+    let (mut a, mut bb) = (Dev::new("pc-a"), Dev::new("pc-b"));
+    let read = |d: &Dev| {
+        let bytes = std::fs::read(d.path(REL)).unwrap();
+        let f = table::parse(LearnKind::Freq, Some(&bytes)).unwrap();
+        assert_eq!(f.bad_lines, 0);
+        f
+    };
+    let check = |d: &Dev, total: u64, daily: u64| {
+        let f = read(d);
+        assert_eq!(f.rows.len(), 2);
+        assert_eq!(f.rows[&("xiaohe:yc".into(), "远程".into())].1, total);
+        assert_eq!(f.rows[&("xiaohe:yc:20261228".into(), "远程".into())].1, daily);
+    };
+
+    // 首拉只需本地已有方案目录，表由同步创建。
+    std::fs::create_dir_all(bb.path("preference")).unwrap();
+    a.write(
+        REL,
+        &FREQ_HEAD.replace("  code_spacing: syllable\n", ""),
+        "xiaohe:yc\t远程\t5\t100\nxiaohe:yc:20261228\t远程\t2\t100\n",
+    );
+    a.round(&b);
+    bb.round(&b);
+    check(&bb, 5, 2);
+
+    // 首拉后两端各自学习，合并只加新增次数，重跑不重复计入。
+    a.write(
+        REL,
+        &read(&a).head,
+        "xiaohe:yc\t远程\t7\t200\nxiaohe:yc:20261228\t远程\t4\t200\n",
+    );
+    bb.write(
+        REL,
+        &read(&bb).head,
+        "xiaohe:yc\t远程\t6\t200\nxiaohe:yc:20261228\t远程\t3\t200\n",
+    );
+    a.round(&b);
+    for _ in 0..2 {
+        bb.round(&b);
+        a.round(&b);
+        check(&a, 8, 5);
+        check(&bb, 8, 5);
+    }
+
+    a.write(REL, &read(&a).head, "");
+    for _ in 0..2 {
+        a.round(&b);
+        bb.round(&b);
+        assert!(read(&a).rows.is_empty());
+        assert!(read(&bb).rows.is_empty());
+    }
+}
+
 /// 只拉取：他机的贡献照样拉到并物化，本机的不发布、远端一个不写；恢复后照常发布。
 #[test]
 fn pull_only_fetches_without_publishing() {

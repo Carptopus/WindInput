@@ -2504,8 +2504,7 @@ pub trait WebDataRpc: WebDataHost {
             store.delete_freqs(&schema, &keys)?;
             return Ok(batch_done(keys.len()));
         }
-        let (code, text) = &keys[0];
-        store.delete_freq(&schema, code, text)?;
+        store.delete_freqs(&schema, &keys)?;
         Ok(json!({ "ok": true }))
     }
 

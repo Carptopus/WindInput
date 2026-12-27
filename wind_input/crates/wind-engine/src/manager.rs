@@ -598,6 +598,7 @@ pub struct EngineManager {
     /// 双拼韵母键集缓存：(已缓存的活跃方案 id, Option<HashSet<u8>>)。
     /// None = 当前活跃方案不是双拼；Some = 双拼布局的 finals 键集合。
     /// 活跃方案 id 变化时按需重建（惰性），避免每键读盘。
+    preference_layout: Mutex<Option<(String, String)>>,
     shuangpin_finals_cache: Mutex<(String, Option<std::collections::HashSet<u8>>)>,
     /// 双拼反向表缓存：(已缓存的活跃方案 id, Option<Arc<ShuangpinReverse>>)。
     /// None = 该方案不是双拼；Some = 音节 → 击键表，供 `${code_schema}` 出编码。
@@ -967,6 +968,7 @@ impl EngineManager {
                 &config.input.correction,
                 false,
             )),
+            preference_layout: Mutex::new(None),
             shuangpin_finals_cache: Mutex::new((String::new(), None)),
             shuangpin_reverse_cache: Mutex::new((String::new(), None)),
             build_locks: Mutex::new(HashMap::new()),
@@ -1108,9 +1110,23 @@ impl EngineManager {
         self.shuangpin_layout_id_of(schema_id).unwrap_or_default()
     }
 
+    /// 偏好与实际布局绑定。候选重排在每次按键触发，不能逐次读方案文件。
+    pub fn preference_scope(&self, schema: &str, raw: &str) -> Option<String> {
+        if raw.is_empty() || raw.len() > 64 || !raw.bytes().all(|b| b.is_ascii_graphic() && b != b':') {
+            return None;
+        }
+        let mut cache = self.preference_layout.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.as_ref().is_none_or(|(id, _)| id != schema) {
+            *cache = Some((schema.to_owned(), self.shuangpin_layout_of(schema)));
+        }
+        let (_, layout) = cache.as_ref()?;
+        Some(format!("{schema}:{layout}:{}:", raw.to_ascii_lowercase()))
+    }
+
     /// 失效双拼布局的全部派生缓存（韵母键集 + 反向表）。两者失效条件相同，收在一处，
     /// 免得漏清反向表后切换布局仍按旧表出编码。
     fn invalidate_shuangpin_caches(&self) {
+        *self.preference_layout.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self
             .shuangpin_finals_cache
             .lock()

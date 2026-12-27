@@ -48,10 +48,11 @@ fn composed_choices_share_one_competition_in_both_directions() {
     word.is_prefix = true;
     word.is_fuzzy = true;
     let mut base = vec![aux, pin("甲", 100), word];
-    let rank = |list: &mut [Candidate], history: &[(&str, u32, i64)]| {
+    let rank = |list: &mut [Candidate], history: &[(&str, u32, i64)], aux_points| {
         rerank_composed(
             list,
             &recs(history),
+            &HashMap::from([("鹧".to_owned(), aux_points)]),
             NOW,
             FreqProfile::default(),
             PromotePrefix::Single,
@@ -59,11 +60,11 @@ fn composed_choices_share_one_competition_in_both_directions() {
             0,
         );
     };
-    rank(&mut base, &[]);
+    rank(&mut base, &[], 0);
     assert_eq!(base[0].text, "鹧");
-    rank(&mut base, &[("这个", 8, NOW)]);
+    rank(&mut base, &[("这个", 8, NOW)], 0);
     assert_eq!(base[0].text, "这个");
-    rank(&mut base, &[("这个", 8, NOW - 20), ("鹧", 4, NOW)]);
+    rank(&mut base, &[("这个", 8, NOW - 20), ("鹧", 4, NOW)], 4);
     assert_eq!(base[0].text, "鹧");
     assert!(base[0].is_direct_aux);
 }
@@ -103,6 +104,7 @@ fn composed_history_preserves_segments_and_distant_predictions() {
         rerank_composed(
             &mut list,
             &recs(&[(&name, 50, NOW)]),
+            &HashMap::new(),
             NOW,
             FreqProfile::default(),
             PromotePrefix::Single,
@@ -161,7 +163,7 @@ fn canonical_frequency_promotes_both_fuzzy_and_literal_trailing_completions() {
 }
 
 #[test]
-fn recent_pinyin_choice_can_overtake_saturated_imported_frequency() {
+fn same_input_choice_can_overtake_saturated_imported_frequency() {
     // t 是单字前缀，ta 是精确读音；二者都必须能从迁移的高累计次数中学到近期偏好。
     for prefix in [false, true] {
         let build = || {
@@ -176,36 +178,42 @@ fn recent_pinyin_choice_can_overtake_saturated_imported_frequency() {
         };
         let old = recs(&[("他", 10000, NOW - 60), ("塔", 1, NOW)]);
         let mut once = build();
-        rerank_pinyin_positional(
+        rerank_composed(
             &mut once,
             &old,
+            &HashMap::from([("塔".to_owned(), 1)]),
             NOW,
             FreqProfile::default(),
             PromotePrefix::Single,
-            2,
+            if prefix { "t" } else { "ta" },
+            0,
         );
         assert_eq!(once[0].text, "他", "只选一次仍先爬位，不因最近使用直接跳顶");
         let learned = recs(&[("他", 10000, NOW - 60), ("塔", 3, NOW)]);
         let mut repeated = build();
-        rerank_pinyin_positional(
+        rerank_composed(
             &mut repeated,
             &learned,
+            &HashMap::from([("塔".to_owned(), 3)]),
             NOW,
             FreqProfile::default(),
             PromotePrefix::Single,
-            2,
+            if prefix { "t" } else { "ta" },
+            0,
         );
         assert_eq!(repeated[0].text, "塔");
         assert!(repeated.iter().any(|c| c.text == "他"), "原有常用中文保留");
         assert!(repeated.iter().all(|c| c.weight == 1000), "词频不污染权重");
         let mut off = build();
-        rerank_pinyin_positional(
+        rerank_composed(
             &mut off,
             &HashMap::new(),
+            &HashMap::from([("塔".to_owned(), 0)]),
             NOW,
             FreqProfile::default(),
             PromotePrefix::Single,
-            2,
+            if prefix { "t" } else { "ta" },
+            0,
         );
         assert_eq!(off[0].text, "他", "无词频仍沿用原始顺序");
     }

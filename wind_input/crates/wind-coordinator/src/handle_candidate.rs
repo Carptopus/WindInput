@@ -994,9 +994,13 @@ impl Coordinator {
         // 分支返回的 `strategy` / `protect` 只是占位值。临拼 / mix 的拼音段若在五笔主方案下走进
         // 码表分支，会拿到不衰减的布尔 used-first，`promote_prefix` 的防线也随之失效。
         if let Some(floor) = composed_floor {
+            let choices = self.engine_mgr.preference_scope(&active, code)
+                .map(|scope| store.choices(&scope))
+                .unwrap_or_default();
             wind_engine::freq_rerank::rerank_composed(
                 candidates,
                 &recs,
+                &choices,
                 now_unix_secs(),
                 self.engine_mgr.pinyin_freq_profile(),
                 settings.promote_prefix,
@@ -3734,13 +3738,33 @@ impl Coordinator {
         Some(KeyAction::UpdateComposition { caret_pos, text })
     }
 
+    /// 仅在真实词频记账成功后调用。分段选词等最终确认后一次性记录整串，Esc 无须回滚。
+    pub(crate) fn remember_choice(&self, raw: &str, entry: &FreqUndo) {
+        if entry.schema != "pinyin" || self.keypad_active() {
+            return;
+        }
+        let active = self.engine_mgr.active_schema_id();
+        if self.engine_mgr.is_pinyin_of(&active)
+            && let Some(scope) = self.engine_mgr.preference_scope(&active, raw)
+            && let Some(store) = &self.store
+            && let Err(e) = store.record_choice(&scope, &entry.code, &entry.text)
+        {
+            warn!("record_choice failed: {e}");
+        }
+    }
+
+    pub(crate) fn remember_segments(&self, state: &State, entry: &FreqUndo) {
+        let raw: String = state.committed_segs.iter().map(|s| s.raw_code.as_str()).collect();
+        self.remember_choice(&raw, entry);
+    }
+
     pub(crate) fn commit_selected(
         &self,
         state: &mut State,
         cand: &Candidate,
         candidate_pos: i32,
     ) -> KeyAction {
-        self.commit_selected_learn(state, cand, candidate_pos, true)
+        self.commit_selected_learn(state, cand, candidate_pos, true, true)
     }
 
     /// [`Self::commit_selected`] 的本体。`learn` = 整体上屏时是否造词、草稿转正并推 6b：
@@ -3752,6 +3776,7 @@ impl Coordinator {
         cand: &Candidate,
         candidate_pos: i32,
         learn: bool,
+        explicit: bool,
     ) -> KeyAction {
         // 前缀导航候选：补全输入到该组完整码并重查展开（二级选择，不上屏组名）。
         if cand.is_group {
@@ -3802,6 +3827,12 @@ impl Coordinator {
                 self.record_selection_cand(&self.main_freq_code(&state.input_buffer, cand), cand);
             if partial {
                 state.pending_freq_undo.extend(undo);
+            } else if explicit
+                && state.committed_segs.is_empty()
+                && wind_engine::freq_rerank::choice_eligible(cand, &state.input_buffer)
+                && let Some(entry) = undo.iter().find(|u| u.schema == "pinyin")
+            {
+                self.remember_choice(&state.input_buffer, entry);
             }
         }
         // 下一词学习的上文：`record_commit` 一律清上文，选词是唯一接得上的出口，故先取出来；
@@ -3866,7 +3897,7 @@ impl Coordinator {
             let learned_code = if learn && !from_assoc {
                 // 自动造词：多段组成的词，或一次选中的整句解（单段，靠 `is_sentence` 放行，
                 // 见 `learn_phrase_on_commit`）。
-                self.learn_phrase_on_commit(state, cand.is_synthesized)
+                self.learn_committed_phrase(state, cand.is_synthesized, None, explicit)
             } else {
                 None
             };
@@ -4094,6 +4125,7 @@ impl Coordinator {
                     &cand,
                     state.selected_index as i32,
                     self.top_commit_learns(),
+                    false,
                 );
                 Self::append_to_insert_text(act, &piece)
             }

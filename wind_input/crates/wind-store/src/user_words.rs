@@ -375,9 +375,8 @@ impl Store {
         for c in &temp {
             self.remove_temp_word(schema, c, text)?;
         }
-        for c in &freq {
-            self.delete_freq(schema, c, text)?;
-        }
+        let keys: Vec<_> = freq.iter().map(|c| (c.to_string(), text.to_owned())).collect();
+        self.delete_freqs(schema, &keys)?;
         for (ctx, w) in &assoc {
             self.runtime().delete_assoc(schema, ctx, w)?;
         }

@@ -314,6 +314,10 @@ impl Store {
             dir_id: loc.dir_id.clone(),
         })?;
         if !ud.readonly() {
+            // 同步端按本地子目录发现学习组，尚未选过词的设备也要能接收偏好。
+            if let Err(e) = std::fs::create_dir_all(loc.text_dir.join(crate::freq::PREFERENCE_SCHEMA)) {
+                tracing::warn!("preference directory: {e}");
+            }
             wind_userdata::text::fold::migrate_legacy_backups(
                 &loc.text_dir,
                 crate::banner_backfill::is_data_file,
