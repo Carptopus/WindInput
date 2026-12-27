@@ -464,6 +464,16 @@ impl Coordinator {
         single_is_synthesized: bool,
         overlay: Option<&str>,
     ) -> Option<String> {
+        self.learn_committed_phrase(state, single_is_synthesized, overlay, false)
+    }
+
+    pub(crate) fn learn_committed_phrase(
+        &self,
+        state: &State,
+        single_is_synthesized: bool,
+        overlay: Option<&str>,
+        explicit: bool,
+    ) -> Option<String> {
         // 暂停学习：拼音分步 / 整句造词不进临时词库（返回 None，调用方的 6b 照常判，
         // 它自己也挡）。
         if self.learning_suspended() {
@@ -475,11 +485,11 @@ impl Coordinator {
                 .iter()
                 .any(|s| s.source == wind_candidate::CandidateSource::English)
         {
-            self.learn_mixed_word(state);
+            self.learn_mixed_word(state, explicit);
             return None;
         }
         // 分段选出的完整词与临时造词是两回事：已有词也要记整词偏好，且不受造词开关影响。
-        self.record_composed_pinyin_freq(state, overlay);
+        self.record_composed_pinyin_freq(state, overlay, explicit);
         // 单段仅当它是整句解时放行；其余仍要求 ≥2 段。
         if state.committed_segs.len() < 2
             && !(state.committed_segs.len() == 1 && single_is_synthesized)
@@ -619,7 +629,7 @@ impl Coordinator {
 
     /// 只在整串确认后记分段拼出的完整词；取消组合不会经过这里。
     /// 不记录历史（各段已记），也不重复计算单段整词的选词频率。
-    fn record_composed_pinyin_freq(&self, state: &State, overlay: Option<&str>) {
+    fn record_composed_pinyin_freq(&self, state: &State, overlay: Option<&str>, explicit: bool) {
         let segs = &state.committed_segs;
         if segs.len() < 2 || segs.iter().any(|s| s.source != CandidateSource::Pinyin) {
             return;
@@ -665,7 +675,12 @@ impl Coordinator {
         {
             return;
         }
-        self.record_freq_only(Some(owner), &code, &text, CandidateSource::Pinyin);
+        if let Some(entry) =
+            self.record_freq_only(Some(owner), &code, &text, CandidateSource::Pinyin)
+            && explicit
+        {
+            self.remember_segments(state, &entry);
+        }
     }
 
     /// 6b：选中已有临时词时累加计数、推进晋升。主输入路、临拼整体上屏、快捷输入共用。

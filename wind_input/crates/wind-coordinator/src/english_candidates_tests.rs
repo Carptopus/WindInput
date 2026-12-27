@@ -381,6 +381,7 @@ fn mixed_whole_competes_with_chinese_without_promoting_segments_or_overriding_pi
         wind_engine::freq_rerank::rerank_composed(
             list,
             records,
+            &Default::default(),
             1_000_000,
             wind_store::freq::FreqProfile::default(),
             wind_engine::manager::PromotePrefix::Single,
@@ -427,6 +428,7 @@ fn collision_rerank(
     wind_engine::freq_rerank::rerank_composed(
         cands,
         &recs,
+        &Default::default(),
         1_000_000,
         wind_store::freq::FreqProfile::default(),
         wind_engine::manager::PromotePrefix::Single,
@@ -530,8 +532,14 @@ fn english_collision_competes_with_recent_chinese_and_loses_stale_preference() {
     );
     assert_eq!(recent[0].text, "甲", "高频中文仍参与竞争");
     let mut stale = base;
-    collision_rerank(&mut stale, "ai", 0, &[("AI", 20, -10_000_000)]);
-    assert_eq!(stale[2].text, "AI", "衰减后回到原序");
+    collision_rerank(
+        &mut stale,
+        "ai",
+        0,
+        &[("AI", 20, -10_000_000), ("甲", 3, 1_000_000)],
+    );
+    assert_eq!(stale[0].text, "甲", "旧记录衰减后不压过近期常用中文");
+    assert_eq!(stale[1].text, "AI", "保留长期使用证据");
 }
 #[test]
 fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator() {

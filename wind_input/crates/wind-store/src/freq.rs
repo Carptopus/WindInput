@@ -99,7 +99,49 @@ pub(crate) fn freq_of(r: wind_userdata::runtime::FreqRec) -> FreqRecord {
     }
 }
 
+pub(crate) const PREFERENCE_SCHEMA: &str = "preference";
+pub const CHOICE_WINDOW: u32 = 4;
+
 impl Store {
+    /// 键为方案、布局、实际输入串与词库码。范围查询只访问该输入串的记录。
+    pub fn choices(&self, scope: &str) -> HashMap<String, u32> {
+        let mut scores = HashMap::new();
+        self.runtime().for_each_freq(PREFERENCE_SCHEMA, scope, &mut |_, text, r| {
+            let score = scores.entry(text.to_owned()).or_insert(0);
+            *score = (*score).max(r.count);
+            true
+        });
+        scores
+    }
+
+    /// 同步按设备累加正增量。落后很远时从窗口下沿开始追赶，避免需要上百次改选。
+    /// 这是相对积分，不能写入实际使用次数。
+    pub fn record_choice(&self, scope: &str, code: &str, text: &str) -> anyhow::Result<()> {
+        use wind_userdata::record::{OpKind, Payload, Target};
+        let key = format!("{scope}{code}");
+        let mut best = 0;
+        let mut current = 0;
+        self.runtime().for_each_freq(PREFERENCE_SCHEMA, scope, &mut |k, t, r| {
+            best = best.max(r.count);
+            if k == key && t == text {
+                current = r.count;
+            }
+            true
+        });
+        let delta = best.saturating_sub(CHOICE_WINDOW).saturating_sub(current).max(1);
+        self.runtime().data().apply(
+            Target::Freq,
+            PREFERENCE_SCHEMA,
+            OpKind::Incr,
+            &key,
+            text,
+            Payload::Count(delta),
+            0,
+        )?;
+        self.after_write();
+        Ok(())
+    }
+
     /// 记录一次选词：count++、last_used=now（单写事务）。
     /// 注：当前同步写；如成为热点可改为内存累积 + 批量 flush（store.md §2 异步批量）。
     pub fn record_freq(&self, schema: &str, code: &str, text: &str) -> anyhow::Result<()> {
@@ -267,12 +309,33 @@ impl Store {
             return Ok(());
         }
         self.check_learned_not_held(wind_userdata::record::Target::Freq, schema)?;
+        if schema == "pinyin" {
+            let removed: std::collections::HashSet<_> = keys
+                .iter()
+                .map(|(code, text)| (code.as_str(), text.as_str()))
+                .collect();
+            let mut choices = Vec::new();
+            self.for_each_freq(PREFERENCE_SCHEMA, "", &mut |key, text, _| {
+                if let Some((_, code)) = key.rsplit_once(':')
+                    && removed.contains(&(code, text))
+                {
+                    choices.push((key.to_owned(), text.to_owned()));
+                }
+                true
+            })?;
+            if !choices.is_empty() {
+                self.delete_freqs(PREFERENCE_SCHEMA, &choices)?;
+            }
+        }
         self.runtime().delete_freqs(schema, keys)
     }
 
     /// 清空某方案全部词频，返回删除条数。
     pub fn clear_freq(&self, schema: &str) -> anyhow::Result<usize> {
         self.check_learned_not_held(wind_userdata::record::Target::Freq, schema)?;
+        if schema == "pinyin" {
+            self.clear_freq(PREFERENCE_SCHEMA)?;
+        }
         self.runtime().clear_freq(schema)
     }
 }

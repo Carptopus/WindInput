@@ -206,7 +206,7 @@ impl Coordinator {
         choices
     }
 
-    pub(crate) fn learn_mixed_word(&self, state: &State) {
+    pub(crate) fn learn_mixed_word(&self, state: &State, explicit: bool) {
         let Some(store) = &self.store else { return };
         if state.committed_segs.len() < 2
             || self.learning_suspended()
@@ -265,7 +265,11 @@ impl Coordinator {
         {
             return;
         }
-        self.record_freq_only(None, &code, &text, CandidateSource::English);
+        if let Some(entry) = self.record_freq_only(None, &code, &text, CandidateSource::English)
+            && explicit
+        {
+            self.remember_segments(state, &entry);
+        }
         let al = self.engine_mgr.auto_learn_settings();
         if !al.enabled
             || units < al.min_word_length

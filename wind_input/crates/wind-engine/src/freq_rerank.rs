@@ -263,7 +263,6 @@ pub fn rerank_pinyin_positional(
             let power = promotion_power(c, recs, now, profile, promote_prefix);
             (target_position(pos, power), power)
         },
-        true,
         // 只锚定精确码短语。整句不锚定：其 weight 已与词库同量纲（`pinyin::sentence_weight`），
         // 锚定会让模糊同码候选选再多次也翻不过它，见 `pinyin_fuzzy_peer_can_overtake_sentence`。
         |c| c.is_phrase && c.is_exact_code,
@@ -316,66 +315,82 @@ pub fn rerank_positional<A, L>(
             let power = promotion_power(c, recs, now, profile, promote_prefix);
             (target_position(pos, power), power)
         },
-        false,
         anchored,
         layer_cmp,
     );
 }
 
-/// 主拼音列表只在所有来源落位后调一次。初始顺序保留匹配质量、形码和英文布局；
-/// 只有能一次提交本次输入的候选可以凭历史改变该顺序。
+/// 只有完整解释本次输入的候选才能建立按键偏好。
+pub fn choice_eligible(c: &Candidate, input: &str) -> bool {
+    use wind_candidate::CandidateSource::{English, Pinyin};
+    if c.is_phrase
+        || c.is_command
+        || c.is_partial
+        || c.is_scope_filtered
+        || wind_candidate::effective_consumed(c, input.len()) != input.len()
+    {
+        return false;
+    }
+    match c.source {
+        Pinyin => true,
+        English => {
+            !c.meta.from_prefix_complete
+                && !c.is_prefix
+                && (c.code.eq_ignore_ascii_case(input)
+                    || c.text.chars().any(crate::encoder::is_han))
+        }
+        _ => false,
+    }
+}
+
+/// 基础序与跨输入码的使用历史合成有界先验。只有相同输入码的选择可以拿到独立加分。
+#[allow(clippy::too_many_arguments)]
 pub fn rerank_composed(
     candidates: &mut [Candidate],
     recs: &HashMap<String, FreqRecord>,
+    choices: &HashMap<String, u32>,
     now: i64,
     profile: FreqProfile,
     promote_prefix: PromotePrefix,
     input: &str,
     english_floor: usize,
 ) {
-    use wind_candidate::CandidateSource::{English, Pinyin};
-    let eligible = |c: &Candidate| {
-        if c.is_phrase
-            || c.is_command
-            || c.is_partial
-            || c.is_scope_filtered
-            || wind_candidate::effective_consumed(c, input.len()) != input.len()
-        {
-            return false;
-        }
-        match c.source {
-            Pinyin => true,
-            English => {
-                !c.meta.from_prefix_complete
-                    && !c.is_prefix
-                    && (c.code.eq_ignore_ascii_case(input)
-                        || c.text.chars().any(crate::encoder::is_han))
-            }
-            _ => false,
-        }
-    };
+    use wind_store::freq::CHOICE_WINDOW;
+    let best = choices.values().copied().max().unwrap_or(0);
     rank_positions(
         candidates,
         recs,
         |c, pos| {
-            if !eligible(c) {
-                return (pos, 0.0);
+            let base = 1.0 / (pos as f64 + 2.0);
+            let Some(rec) = recs.get(&c.text) else {
+                return (0, base);
+            };
+            // 残码已输入最后一个音节的声母，不属于向后多猜一个音节。
+            let residual =
+                c.completion_extra_syllables == 0 && promote_prefix == PromotePrefix::Single;
+            if !choice_eligible(c, input)
+                || (c.is_prefix
+                    && !c.is_promoted_completion
+                    && !residual
+                    && !promote_prefix.allows(&c.text))
+            {
+                return (0, base);
             }
-            // 已开始最后一个音节的残码并未预测额外音节。真正的长词预测仍受用户设置限制。
-            let prefix =
-                if c.completion_extra_syllables == 0 && promote_prefix == PromotePrefix::Single {
-                    PromotePrefix::All
-                } else {
-                    promote_prefix
-                };
-            let power = promotion_power(c, recs, now, profile, prefix);
-            let mut target = target_position(pos, power);
-            if c.source == English {
-                target = target.max(english_floor.min(pos));
+            let n = f64::from(rec.count);
+            let history = (1.0 + n).log2() * (0.5 + 0.5 * profile.decay_factor(rec, now));
+            // 单次历史证据较弱。每个未输入的音节将全局加分减半，明确改选不打折。
+            let gain = history / (2.0 + history + 2.5 / n.max(1.0));
+            let prior =
+                base + (1.0 - base) * gain * 0.5_f64.powi(i32::from(c.completion_extra_syllables));
+            let points = choices.get(c.freq_text()).copied().unwrap_or(0);
+            let visible = points.min(CHOICE_WINDOW.saturating_sub(best - points));
+            let mut score = prior + 1.6 * f64::from(visible) / f64::from(CHOICE_WINDOW);
+            if c.source == wind_candidate::CandidateSource::English && english_floor.min(pos) > 0 {
+                // 上限取受保护的最后一位的基础分，同分按原序。
+                score = score.min(1.0 / (1 + english_floor.min(pos)) as f64);
             }
-            (target, power)
+            (0, score)
         },
-        true,
         |c| c.is_phrase && c.is_exact_code,
         |_, _| std::cmp::Ordering::Equal,
     );
@@ -385,7 +400,6 @@ fn rank_positions<A, L>(
     candidates: &mut [Candidate],
     recs: &HashMap<String, FreqRecord>,
     score: impl Fn(&Candidate, usize) -> (usize, f64),
-    recent_ties: bool,
     anchored: A,
     layer_cmp: L,
 ) where
@@ -418,16 +432,6 @@ fn rank_positions<A, L>(
         }
         layer_cmp(&candidates[a], &candidates[b])
             .then_with(|| meta[a].1.cmp(&meta[b].1)) // 目标位次升序
-            // 同样已升到首位时，让近期明确选择覆盖迁移的累计历史。
-            // 仍需先靠次数爬到目标 0；无有效词频、衰减殆尽和码表策略不受影响。
-            .then_with(|| {
-                if recent_ties && meta[a].1 == 0 && meta[a].2 > 0.0 && meta[b].2 > 0.0 {
-                    let last_used = |i: usize| recs.get(&candidates[i].text).map(|r| r.last_used);
-                    last_used(b).cmp(&last_used(a))
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
             // 同位次按有效强度降序：用得多的在前，无词频者 power = 0 自然靠后。
             .then_with(|| {
                 meta[b]
@@ -445,7 +449,7 @@ fn rank_positions<A, L>(
         let moved: Vec<String> = idx
             .iter()
             .enumerate()
-            .filter(|&(_, &old_pos)| meta[old_pos].2 > 0.0)
+            .filter(|&(_, &old_pos)| recs.contains_key(&candidates[old_pos].text))
             .map(|(new_pos, &old_pos)| {
                 format!(
                     "{}:{}->{}(p={:.2})",
