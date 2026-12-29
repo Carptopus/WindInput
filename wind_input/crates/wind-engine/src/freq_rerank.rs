@@ -1,9 +1,9 @@
 //! 词频重排（排序独立维度，frequency.md §3/§4）。
 //!
-//! **绝不改 weight**：词频只按 redb 记录 `{count, last_used}` 参与排序，不回写
+//! **绝不改 weight**：主拼音的使用历史与同码选择积分仅参与排序，不回写
 //! `Candidate::weight`，词库数据不被污染。
 //!
-//! 拼音侧走位置提升模型：候选按位次前移（`base_pos / 2^count`），不看权重数值，
+//! 非主列表的拼音位置提升模型：候选按位次前移（`base_pos / 2^count`），不看权重数值，
 //! 设计与否决过的权重方案见 `docs/design/freq-rerank-model.md`。
 //!
 //! 「不改 weight」≠「不改顺序」：`rerank_codetable_usedfirst` 的首要键是 `freq_tier`，
@@ -12,7 +12,7 @@
 //!
 //! 两种语义按引擎类型分流：
 //! - 码表/混输（§3）：永久布尔 used-first，用过的档内上浮、不衰减；首选靠 `ProtectPolicy` 保护。
-//! - 纯拼音：位置提升，`target_pos = base_pos / 2^count`，衰减乘在次数上。
+//! - 主拼音组合列表使用有界历史与同码偏好。其余拼音位置提升路径用 `target_pos = base_pos / 2^count`，衰减乘在次数上。
 //!
 //! 本模块是 engine 排序层的纯函数（frequency.md §5/§7），由 coordinator 在排序后调用。
 
@@ -365,24 +365,28 @@ pub fn rerank_composed(
             let Some(rec) = recs.get(&c.text) else {
                 return (0, base);
             };
-            // 残码已输入最后一个音节的声母，不属于向后多猜一个音节。
-            let residual =
-                c.completion_extra_syllables == 0 && promote_prefix == PromotePrefix::Single;
-            if !choice_eligible(c, input)
-                || (c.is_prefix
-                    && !c.is_promoted_completion
-                    && !residual
-                    && !promote_prefix.allows(&c.text))
-            {
+            if !choice_eligible(c, input) {
                 return (0, base);
             }
-            let n = f64::from(rec.count);
-            let history = (1.0 + n).log2() * (0.5 + 0.5 * profile.decay_factor(rec, now));
-            // 单次历史证据较弱。每个未输入的音节将全局加分减半，明确改选不打折。
-            let gain = history / (2.0 + history + 2.5 / n.max(1.0));
-            let prior =
-                base + (1.0 - base) * gain * 0.5_f64.powi(i32::from(c.completion_extra_syllables));
+            // 已打末音节声母的残码不算多猜音节。single 只限制跨码历史，
+            // 仍允许用户在相同按键下主动学会多字补全；none 继续禁用前缀提升。
+            let prefix = c.is_prefix && !c.is_promoted_completion;
+            if prefix && promote_prefix == PromotePrefix::None {
+                return (0, base);
+            }
             let points = choices.get(c.freq_text()).copied().unwrap_or(0);
+            let prior = if prefix
+                && c.completion_extra_syllables > 0
+                && !promote_prefix.allows(&c.text)
+            {
+                base
+            } else {
+                let n = f64::from(rec.count);
+                let history = (1.0 + n).log2() * (0.5 + 0.5 * profile.decay_factor(rec, now));
+                // 单次历史证据较弱。每个未输入的音节将全局加分减半，明确改选不打折。
+                let gain = history / (2.0 + history + 2.5 / n.max(1.0));
+                base + (1.0 - base) * gain * 0.5_f64.powi(i32::from(c.completion_extra_syllables))
+            };
             let visible = points.min(CHOICE_WINDOW.saturating_sub(best - points));
             let mut score = prior + 1.6 * f64::from(visible) / f64::from(CHOICE_WINDOW);
             if c.source == wind_candidate::CandidateSource::English && english_floor.min(pos) > 0 {

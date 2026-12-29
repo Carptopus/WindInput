@@ -3908,14 +3908,17 @@ impl PinyinEngine {
             }
             // 音节数 / 边界对齐 / 码长过滤同 step 4 下推到词库层：超限的补全过不了 6.3，也不该
             // 借同文合并给已有候选提权；不下推则名额被它们吃掉，大用户词库还会整棵子树遍历。
-            store_cands.extend(store_dm.search_prefix_capped(
+            store_cands.extend(self.store_prefix_with_fuzzy(
+                store_dm,
                 query,
+                &syllables,
+                fixed_segmentation,
+                closed_initial,
                 limit,
                 syllable_cap,
-                completed_len,
             ));
-            // 模糊音：整串与各前缀子码的变体码，与系统词 `lookup_with_fuzzy` 同源；前缀补全不做
-            // 模糊（系统词那路也不做）。排在全部精确结果之后：下面按 text 合并、先到者占位。
+            // 模糊音：整串与各前缀子码的变体码，与系统词 `lookup_with_fuzzy` 同源；残码补全
+            // 已由 store_prefix_with_fuzzy 按系统补全口径展开。精确结果先占位，同文保留其码。
             // 整串只在无残码时展开：有残码时精确那路也只查 `query`（与系统词 step 1 查
             // `completed` 不同，是既有口径，两路要改须一起改）。
             let fuzzy_on = self.fuzzy_config.any_enabled();
