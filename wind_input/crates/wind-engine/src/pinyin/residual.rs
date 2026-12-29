@@ -2,7 +2,9 @@
 //! 普通图和双拼击键图在辅码分流后共用，不能提前改变辅码路径的可达性。
 
 use super::*;
-use lattice::{PARTIAL_FINAL_PENALTY, USER_NODE_WEIGHT_CAP, is_sentence_store_word, score_node};
+use lattice::{
+    PARTIAL_FINAL_PENALTY, USER_NODE_WEIGHT_CAP, is_sentence_store_word, score_node_partial_final,
+};
 
 const WORDS_PER_START: usize = 12;
 
@@ -66,7 +68,8 @@ impl PinyinEngine {
             let cap = count as u32;
             let mut found = Vec::new();
             let mut consider = |word: String, mask: u64, canon: (String, u64), weight: i32| {
-                if mask != expected
+                if weight <= 0
+                    || mask != expected
                     || canon.1.count_ones() != cap
                     || word.chars().count() != count
                     || blocked.contains(&word)
@@ -74,7 +77,7 @@ impl PinyinEngine {
                 {
                     return;
                 }
-                let log_prob = score_node(&word, &canon.0, weight) - PARTIAL_FINAL_PENALTY;
+                let log_prob = score_node_partial_final(&word, weight) - PARTIAL_FINAL_PENALTY;
                 let edge = WordNode {
                     start,
                     end,

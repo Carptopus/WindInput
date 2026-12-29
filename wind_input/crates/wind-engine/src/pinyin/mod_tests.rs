@@ -1959,6 +1959,39 @@ fn sp_raw_lattice_residual_code_sentence() {
 }
 
 #[test]
+fn residual_sentence_whole_word_keeps_dictionary_identity_and_weight() {
+    let eng = sp_fp_engine(
+        "residual_whole",
+        &[
+            ("千方", "qian fang", 9000),
+            ("千方百计", "qian fang bai ji", 4000),
+            ("千方百记", "qian fang bai ji", 200),
+            ("百", "bai", 140000),
+            ("计", "ji", 8000),
+        ],
+        false,
+    );
+    for raw in [false, true] {
+        let r = eng
+            .convert_with_opts(
+                "qmfhbdj",
+                30,
+                ConvertOptions {
+                    sp_raw_lattice: raw,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let whole = cand_of(&r, "千方百计", 7);
+        let other = cand_of(&r, "千方百记", 7);
+        assert!(!whole.is_synthesized);
+        assert!(!whole.is_sentence_demoted);
+        assert!(whole.weight > other.weight);
+        assert_eq!(whole.meta.learn_code.as_ref().unwrap().0, "qianfangbaiji");
+    }
+}
+
+#[test]
 fn residual_sentence_uses_longer_word_only_as_context() {
     let eng = sp_fp_engine(
         "residual_context",
@@ -2028,6 +2061,7 @@ fn residual_sentence_uses_reachable_suffix_and_preserves_its_reading() {
             .find(|c| c.text == "请补齐")
             .unwrap();
         assert_eq!(hit.consumed_length, 5);
+        assert!(hit.is_synthesized);
         assert_eq!(hit.meta.learn_code, Some(("qingbuqi".into(), 1 | 16 | 64)));
         assert!(
             result

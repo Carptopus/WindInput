@@ -3501,8 +3501,8 @@ impl PinyinEngine {
                             natural_order: 0,
                             source: CandidateSource::Pinyin,
                             is_sentence: true,
-                            // 新建整句 = 引擎合成的解读，词库无此词条（同文合并那三处刻意不设）。
-                            is_synthesized: true,
+                            // 一条边直接覆盖全部输入是已有词，不能触发单段自动造词。
+                            is_synthesized: result.words.len() > 1,
                             boundary: sent_boundary,
                             meta: wind_candidate::CandidateMeta {
                                 learn_code: sent_learn,
@@ -3783,6 +3783,24 @@ impl PinyinEngine {
             // 两者口径不同：折扣用 `distance`（比已完成音节多几个，衡量可信度衰减），档位要的是
             // 比输入自身表达的音节数多几个（`meiy` 的「没有」恰好对齐、不该降档）。
             let extra = distance.saturating_sub(u32::from(trailing_partial));
+            // 2c 早于词典补全。同文去重前恢复同一读音的词典身份和正常补全权重，
+            // 否则整词一旦赢了解码反而只剩扣过路径惩罚的分数，还被当作临时造词。
+            if trailing_partial
+                && distance == 1
+                && let Some(existing) = candidates.iter_mut().find(|c| {
+                    c.is_sentence && c.code == query && c.text == h.text
+                })
+                && let Some(canon) = &existing.meta.learn_code
+                && learn_code.as_ref().map_or_else(
+                    || canon.0 == h.code && canon.1 == h.boundary,
+                    |other| canon == other,
+                )
+            {
+                existing.is_synthesized = false;
+                existing.is_fuzzy = is_fuzzy;
+                existing.weight = existing.weight.max(completion_penalized(h.weight, distance));
+                continue;
+            }
             let before = candidates.len();
             push_unique(
                 &mut candidates,
@@ -4300,7 +4318,7 @@ impl PinyinEngine {
                 .iter()
                 .filter(|c| {
                     c.is_prefix
-                        && !c.is_fuzzy
+                        && (!c.is_fuzzy || (completed_syls >= 2 && self.fuzzy_config.equal_rank))
                         && c.boundary.count_ones() == completed_syls + 1
                         // 置信度下限，见 SENTENCE_YIELD_WEIGHT_FLOOR：没有它，
                         // `zhonghuar` 的「种花人」(w=0) 就能把整句「中华」顶掉并压成 -1。
@@ -4313,7 +4331,11 @@ impl PinyinEngine {
         };
         if let Some(max_w) = exhausting_completion_max {
             let target = max_w.saturating_sub(1);
+            // 2c 的单边整词也用完了残码。与其余完整补全按同一词频比较，不向弱备选让位。
             for c in candidates.iter_mut().filter(|c| c.is_sentence) {
+                if !c.is_synthesized && c.code == query {
+                    continue;
+                }
                 if c.weight > target {
                     c.weight = target;
                     c.is_sentence_demoted = true;
