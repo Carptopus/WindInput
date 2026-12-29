@@ -611,6 +611,19 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
             }
         }
     }
+    // 只在首次打开的可写实例准备历史。重开时即使后台落盘仍持有锁，也只需读。
+    for _ in 0..12 {
+        store.record_freq("english", "sdk", "SDK").unwrap();
+    }
+    // 两边各一条同一选择，合并时取最大值。若相加为两次，第 2 位会超过第 1 位。
+    for schema in ["pinyin", "english"] {
+        store.record_freq(schema, "ide", "IDE").unwrap();
+    }
+    store.record_freq("pinyin", "api", "API").unwrap();
+    for _ in 0..2 {
+        store.record_freq("english", "api", "API").unwrap();
+    }
+    store.flush_user_data().unwrap();
     drop(store);
     let store = Arc::new(Store::open(&root.join("user.redb")).unwrap());
     let coord = Coordinator::new_headless_with_store(cfg.clone(), Some(&root), store.clone());
@@ -646,21 +659,13 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
         coord.rank_composed_candidates(&mut list, &code, 1);
         list[0].text.clone()
     };
-    for _ in 0..12 {
-        store.record_freq("english", "sdk", "SDK").unwrap();
-    }
     assert_eq!(ranked("SDK"), "SDK");
     assert_eq!(ranked("sdk"), "甲");
     assert!(store.get_freq("pinyin", "sdk", "SDK").unwrap().is_none());
     assert_eq!(store.get_freq("english", "sdk", "SDK").unwrap().unwrap().count, 12);
 
-    // 两边各一条同一选择，合并时取最大值。若相加为两次，第 2 位会超过第 1 位。
-    for schema in ["pinyin", "english"] {
-        store.record_freq(schema, "ide", "IDE").unwrap();
-    }
     assert_eq!(ranked("IDE"), "甲");
-    store.record_freq("english", "ide", "IDE").unwrap();
-    assert_eq!(ranked("IDE"), "IDE");
+    assert_eq!(ranked("API"), "API");
 
     cfg.schema.pinyin.frequency.enabled = false;
     let disabled = Coordinator::new_headless_with_store(cfg, Some(&root), store);
