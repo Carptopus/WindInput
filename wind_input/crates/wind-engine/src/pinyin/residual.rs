@@ -86,9 +86,9 @@ impl PinyinEngine {
                 };
                 keep_best(&mut found, edge);
             };
-            for h in self.prefix_with_fuzzy(
-                &query, done, true, closed_initial, WORDS_PER_START, cap,
-            ) {
+            for h in
+                self.prefix_with_fuzzy(&query, done, true, closed_initial, WORDS_PER_START, cap)
+            {
                 let hit = h.hit;
                 let canon = h.learn_code.unwrap_or((hit.code, hit.boundary));
                 consider(hit.text, hit.boundary, canon, hit.weight);
@@ -97,11 +97,22 @@ impl PinyinEngine {
                 && let Some(store) = &self.store_layers
             {
                 for c in self.store_prefix_with_fuzzy(
-                    store, &query, done, true, closed_initial, lattice::USER_NODE_LIMIT, cap,
+                    store,
+                    &query,
+                    done,
+                    true,
+                    closed_initial,
+                    lattice::USER_NODE_LIMIT,
+                    cap,
                 ) {
                     if is_sentence_store_word(&c) {
                         let canon = c.meta.learn_code.unwrap_or((c.code, c.boundary));
-                        consider(c.text, c.boundary, canon, c.weight.min(USER_NODE_WEIGHT_CAP));
+                        consider(
+                            c.text,
+                            c.boundary,
+                            canon,
+                            c.weight.min(USER_NODE_WEIGHT_CAP),
+                        );
                     }
                 }
             }
@@ -114,9 +125,9 @@ impl PinyinEngine {
                 continue;
             }
             let mut hints = Vec::new();
-            for h in self.prefix_with_fuzzy(
-                &query, done, true, closed_initial, WORDS_PER_START, cap + 1,
-            ) {
+            for h in
+                self.prefix_with_fuzzy(&query, done, true, closed_initial, WORDS_PER_START, cap + 1)
+            {
                 let hit = h.hit;
                 let mask = hit.boundary;
                 if hit.weight < COMPLETION_FAR_WEIGHT_FLOOR
@@ -151,7 +162,10 @@ impl PinyinEngine {
 
 // 同一跨度、文字和读音可能同时来自分库和学习表。一次证据只计一次。
 fn keep_best(found: &mut Vec<WordNode>, edge: WordNode) {
-    if let Some(prev) = found.iter_mut().find(|n| n.word == edge.word && n.canon == edge.canon) {
+    if let Some(prev) = found
+        .iter_mut()
+        .find(|n| n.word == edge.word && n.canon == edge.canon)
+    {
         if edge.log_prob > prev.log_prob {
             *prev = edge;
         }

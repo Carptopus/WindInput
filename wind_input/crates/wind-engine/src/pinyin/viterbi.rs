@@ -337,7 +337,13 @@ impl ViterbiDecoder {
 
         let mut queries = 0u64;
         let result = if on || extra.is_some() {
-            Self::decode_beam(nodes, input_len, self.grammar.as_deref(), extra, &mut queries)
+            Self::decode_beam(
+                nodes,
+                input_len,
+                self.grammar.as_deref(),
+                extra,
+                &mut queries,
+            )
         } else {
             Self::decode_dp(nodes, input_len)
         };

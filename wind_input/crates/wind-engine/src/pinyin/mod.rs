@@ -3427,13 +3427,22 @@ impl PinyinEngine {
                 let _t = crate::prof::span(crate::prof::Stage::Step2c);
                 let partial = &query[completed_len..];
                 // 双拼不跨过失配回写段或手动分隔符。全拼沿用已经确定的连续切分。
-                let evidence = if !has_manual_sep && sp_result.as_ref().is_none_or(|sp| {
-                    sp.partial_initial.as_deref() == Some(partial)
-                        && sp.syllables.len() == syllables.len()
-                }) {
-                    let spans = sp_result.as_ref().filter(|_| raw_partial_consumed != 0)
+                let evidence = if !has_manual_sep
+                    && sp_result.as_ref().is_none_or(|sp| {
+                        sp.partial_initial.as_deref() == Some(partial)
+                            && sp.syllables.len() == syllables.len()
+                    }) {
+                    let spans = sp_result
+                        .as_ref()
+                        .filter(|_| raw_partial_consumed != 0)
                         .map(|sp| sp.syllables.as_slice());
-                    self.add_residual_words(&mut lattice, &syllables, partial, spans, closed_initial)
+                    self.add_residual_words(
+                        &mut lattice,
+                        &syllables,
+                        partial,
+                        spans,
+                        closed_initial,
+                    )
                 } else {
                     None
                 };
