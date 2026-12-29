@@ -6,6 +6,25 @@ use lattice::{PARTIAL_FINAL_PENALTY, USER_NODE_WEIGHT_CAP, is_sentence_store_wor
 
 const WORDS_PER_START: usize = 12;
 
+/// 同一末尾的不同分词、分库或读法只取最强的一份证据。前缀不生成节点。
+#[derive(Default)]
+pub(super) struct TailEvidence(Vec<(String, f64)>);
+
+impl grammar::Grammar for TailEvidence {
+    fn query(&self, context: &str, word: &str, is_rear: bool) -> f64 {
+        if !is_rear || context.is_empty() {
+            return 0.0;
+        }
+        self.0
+            .iter()
+            .filter_map(|(prefix, bonus)| {
+                let left = prefix.strip_suffix(word)?;
+                (!left.is_empty() && context.ends_with(left)).then_some(*bonus)
+            })
+            .fold(0.0, f64::max)
+    }
+}
+
 impl PinyinEngine {
     pub(super) fn add_residual_words(
         &self,
@@ -14,17 +33,18 @@ impl PinyinEngine {
         partial: &str,
         raw_spans: Option<&[shuangpin::SylSpan]>,
         closed_initial: bool,
-    ) {
+    ) -> Option<TailEvidence> {
         // 单音节 + 残码沿用 6.5c 的短输入竞争。仅在实际尾声母上查词。
         if syllables.len() < 2
             || partial.is_empty()
             || !partial.bytes().all(|b| b.is_ascii_lowercase())
         {
-            return;
+            return None;
         }
         let end = nodes.len() - 1;
         let reachable = raw_lattice::word_reach(nodes);
         let blocked = self.blocked_words();
+        let mut evidence = TailEvidence::default();
         let mut completed = 0;
         for i in (0..syllables.len()).rev() {
             let done = &syllables[i..];
@@ -87,7 +107,45 @@ impl PinyinEngine {
             }
             found.sort_by(|a, b| b.log_prob.total_cmp(&a.log_prob));
             nodes[end].extend(found.into_iter().take(WORDS_PER_START));
+
+            // 独立预算，不能让长词挤掉恰好覆盖输入的边。只用有静态权重的词典，
+            // 不把个人选择次数、临时造词当作第二次搭配投票。
+            if count < 3 || count >= self.lattice_builder.max_word_len() {
+                continue;
+            }
+            let mut hints = Vec::new();
+            for h in self.prefix_with_fuzzy(
+                &query, done, true, closed_initial, WORDS_PER_START, cap + 1,
+            ) {
+                let hit = h.hit;
+                let mask = hit.boundary;
+                if hit.weight < COMPLETION_FAR_WEIGHT_FLOOR
+                    || mask.count_ones() != cap + 1
+                    || mask ^ (1u64 << mask.ilog2()) != expected
+                    || hit.text.chars().count() != count + 1
+                    || blocked.contains(&hit.text)
+                {
+                    continue;
+                }
+                let (code, boundary) = h.learn_code.unwrap_or((hit.code, mask));
+                if !syllable::is_full_pinyin_code(&code, boundary) {
+                    continue;
+                }
+                let mut prefix = hit.text;
+                prefix.pop();
+                if !blocked.contains(&prefix) {
+                    hints.push((prefix, hit.weight));
+                }
+            }
+            hints.sort_by_key(|h| std::cmp::Reverse(h.1));
+            for (prefix, weight) in hints.into_iter().take(WORDS_PER_START) {
+                // 一次末尾转移最多抵消两个二倍差距，不能盖过强搭配或任意补造路径。
+                let strength = f64::from(weight) / f64::from(COMPLETION_FAR_WEIGHT_FLOOR);
+                let bonus = strength.ln_1p().min(2.0 * std::f64::consts::LN_2);
+                evidence.0.push((prefix, bonus));
+            }
         }
+        (!evidence.0.is_empty()).then_some(evidence)
     }
 }
 

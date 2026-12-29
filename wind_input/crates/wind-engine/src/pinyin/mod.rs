@@ -868,7 +868,16 @@ impl PinyinEngine {
     /// 不是的，全被屏蔽则按解码失败返回。无屏蔽或没撞上时就是 `decode`，不多解一次。
     /// 替补不看语法模型（挂了模型时 `decode_nbest` 只回 1 条）。
     fn decode_unblocked(&self, lattice: &[Vec<WordNode>], len: usize) -> viterbi::ViterbiResult {
-        let result = self.viterbi.decode(lattice, len);
+        self.decode_with_evidence(lattice, len, None)
+    }
+
+    fn decode_with_evidence(
+        &self,
+        lattice: &[Vec<WordNode>],
+        len: usize,
+        evidence: Option<&dyn grammar::Grammar>,
+    ) -> viterbi::ViterbiResult {
+        let result = self.viterbi.decode_with_context(lattice, len, evidence);
         let blocked = self.blocked_words();
         if !sentence_blocked(&blocked, &result.words) {
             return result;
@@ -3418,15 +3427,20 @@ impl PinyinEngine {
                 let _t = crate::prof::span(crate::prof::Stage::Step2c);
                 let partial = &query[completed_len..];
                 // 双拼不跨过失配回写段或手动分隔符。全拼沿用已经确定的连续切分。
-                if !has_manual_sep && sp_result.as_ref().is_none_or(|sp| {
+                let evidence = if !has_manual_sep && sp_result.as_ref().is_none_or(|sp| {
                     sp.partial_initial.as_deref() == Some(partial)
                         && sp.syllables.len() == syllables.len()
                 }) {
                     let spans = sp_result.as_ref().filter(|_| raw_partial_consumed != 0)
                         .map(|sp| sp.syllables.as_slice());
-                    self.add_residual_words(&mut lattice, &syllables, partial, spans, closed_initial);
+                    self.add_residual_words(&mut lattice, &syllables, partial, spans, closed_initial)
+                } else {
+                    None
+                };
+                match evidence {
+                    Some(ref hints) => self.decode_with_evidence(&lattice, full_len, Some(hints)),
+                    None => self.decode_unblocked(&lattice, full_len),
                 }
-                self.decode_unblocked(&lattice, full_len)
             };
             if !result.words.is_empty() && result.log_prob.is_finite() {
                 let sentence: String = result.words.join("");
