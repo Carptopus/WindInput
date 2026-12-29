@@ -25,6 +25,7 @@ pub mod octagram;
 pub mod parser;
 mod prefix;
 mod raw_lattice;
+mod residual;
 pub mod scorer;
 pub mod shuangpin;
 pub mod spelling;
@@ -3301,7 +3302,24 @@ impl PinyinEngine {
 
         timer.mark("sent");
 
-        // 2c. 残码补全整句解码：尾部残码作为「待定音节」入图，由 LM 选出最优单字
+        let trailing_partial = completed != query;
+        // 双拼里 z/c/s 键只管 z/c/s 声母，是封闭声母，zh/ch/sh 另占 v/i/u 键。全拼的尾部 `z` 可能续成
+        // `zh`，query 域里却写成同一个 `z`，按字符前缀查会把 zh* 一并扫进来。这里把封闭声母展开成
+        // 「声母 + 元音」五个前缀（z 后只能接 a/e/i/o/u），天然不含 zh*。开了对应模糊音则 zh 本就算 z，
+        // 照常按单前缀查。以引擎解出的 `partial_initial` 为准，不从 query 上切尾巴。
+        let closed_initial = trailing_partial
+            && sp_result
+                .as_ref()
+                .filter(|r| r.has_partial)
+                .and_then(|r| r.partial_initial.as_deref())
+                .is_some_and(|init| match init {
+                    "z" => !self.fuzzy_config.zh_z,
+                    "c" => !self.fuzzy_config.ch_c,
+                    "s" => !self.fuzzy_config.sh_s,
+                    _ => false,
+                });
+
+        // 2c. 残码补全整句解码：单字和覆盖末键的多字词同图竞争
         //     （`buzhidaok` → 「不知道看」）。必须另起一条路径：step 2 的图建在 `completed` 上，
         //     残码末端没有槽位。两条路径的产出都保留（不同 `consumed_length` 层），分步上屏依赖
         //     这一点，改成「用残码整句替换 step 2 结果」会破坏它。见 docs/architecture/candidate-sorting-rules.md §4.2。
@@ -3353,7 +3371,7 @@ impl PinyinEngine {
             && !has_sep
             && !matches!(raw_step2c, Some(None))
         {
-            let (lattice, full_len) = if let Some(Some((lattice, end, spans))) = raw_step2c {
+            let (mut lattice, full_len) = if let Some(Some((lattice, end, spans))) = raw_step2c {
                 raw_partial_consumed = end;
                 raw_partial_spans = spans;
                 (lattice, end)
@@ -3398,6 +3416,16 @@ impl PinyinEngine {
             };
             let result = {
                 let _t = crate::prof::span(crate::prof::Stage::Step2c);
+                let partial = &query[completed_len..];
+                // 双拼不跨过失配回写段或手动分隔符。全拼沿用已经确定的连续切分。
+                if !has_manual_sep && sp_result.as_ref().is_none_or(|sp| {
+                    sp.partial_initial.as_deref() == Some(partial)
+                        && sp.syllables.len() == syllables.len()
+                }) {
+                    let spans = sp_result.as_ref().filter(|_| raw_partial_consumed != 0)
+                        .map(|sp| sp.syllables.as_slice());
+                    self.add_residual_words(&mut lattice, &syllables, partial, spans, closed_initial);
+                }
                 self.decode_unblocked(&lattice, full_len)
             };
             if !result.words.is_empty() && result.log_prob.is_finite() {
@@ -3633,7 +3661,6 @@ impl PinyinEngine {
         // 单字会淹掉「没有」。`is_prefix` 恒表结构真值，排序提升与结构事实拆开。无残码时不提升。
         // 上浮特权不是无条件的：用「补全距离 + 置信度 + 名额」约束（见 `COMPLETION_*` 常量），
         // 距离不能单独用，判别力在 weight。boundary=0 → 距离算作 0 → 放行。
-        let trailing_partial = completed != query;
         let completed_syls = syllables.len() as u32;
         // 输入自身表达的音节数：完整音节 + 尾部残码算起头的一个。与
         // `should_promote_user_completion` 的 `started` 同义，也是 step 6.3 闸门的尺子。
@@ -3664,21 +3691,6 @@ impl PinyinEngine {
         // 下面按权重排序目前与上游返回序重复，但「名额按权重发」是本逻辑的要求，不寄存在上游
         // 的实现细节上。
         // 单音节整音节输入下本步注定只剩精确匹配（step 1 已给），整段跳过，见该函数。
-        // 双拼里 z/c/s 键只管 z/c/s 声母，是封闭声母，zh/ch/sh 另占 v/i/u 键。全拼的尾部 `z` 可能续成
-        // `zh`，query 域里却写成同一个 `z`，按字符前缀查会把 zh* 一并扫进来。这里把封闭声母展开成
-        // 「声母 + 元音」五个前缀（z 后只能接 a/e/i/o/u），天然不含 zh*。开了对应模糊音则 zh 本就算 z，
-        // 照常按单前缀查。以引擎解出的 `partial_initial` 为准，不从 query 上切尾巴。
-        let closed_initial = trailing_partial
-            && sp_result
-                .as_ref()
-                .filter(|r| r.has_partial)
-                .and_then(|r| r.partial_initial.as_deref())
-                .is_some_and(|init| match init {
-                    "z" => !self.fuzzy_config.zh_z,
-                    "c" => !self.fuzzy_config.ch_c,
-                    "s" => !self.fuzzy_config.sh_s,
-                    _ => false,
-                });
         let prefix_hits: Vec<_> = if prefix_completion_is_exact_only(trailing_partial, syllable_cap)
         {
             Vec::new()

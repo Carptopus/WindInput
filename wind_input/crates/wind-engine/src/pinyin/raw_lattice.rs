@@ -1200,7 +1200,7 @@ impl RawBase {
 }
 
 /// [`forward_reach`] 的解码节点版。
-fn word_reach(nodes: &[Vec<WordNode>]) -> Vec<bool> {
+pub(super) fn word_reach(nodes: &[Vec<WordNode>]) -> Vec<bool> {
     let mut r = vec![false; nodes.len()];
     r[0] = true;
     for e in 1..nodes.len() {
@@ -1306,7 +1306,7 @@ impl PinyinEngine {
         })
     }
 
-    /// 2c 的整句图：只在键对恰好铺到末键之前时，在底图末端补残码节点，终点为整串；否则 `None`。
+    /// 2c 的整句图：末键前可达时补单字，缺少最后一个整音节节点时仍可从更早的起点接尾词。
     /// 另返回底图的辅码分布（见 [`RawBase::aux_spans`]）。
     ///
     /// 辅码模式下末端可能已有「音节 + 辅码」节点，判据改为末键前一位可达；残码节点与已有节点
@@ -1345,6 +1345,8 @@ impl PinyinEngine {
                 && word_reach(&lattice)[end - 1])
                 .then_some(end - 1)?,
             Some(r) if r[end - 1] => end - 1,
+            // 可达前缀之后的完整音节本身可能无单字，交给多字尾词跨过缺口。
+            _ if last_slot_end == Some(end - 1) => return Some((lattice, end, aux_spans)),
             _ => return None,
         };
         let mut tail: Vec<Vec<LatticeNode>> = vec![Vec::new(); end + 1];

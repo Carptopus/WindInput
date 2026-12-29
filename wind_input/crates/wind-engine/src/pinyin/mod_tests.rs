@@ -1959,6 +1959,34 @@ fn sp_raw_lattice_residual_code_sentence() {
 }
 
 #[test]
+fn residual_sentence_uses_reachable_suffix_and_preserves_its_reading() {
+    // 刻意不给「齐」单字，单字残码池无法拼出目标。
+    let engine = sp_fp_engine(
+        "residual_suffix",
+        &[
+            ("请", "qing", 5000),
+            ("补", "bu", 8000),
+            ("去", "qu", 300000),
+            ("补齐", "bu qi", 900),
+        ],
+        false,
+    );
+    for raw in [false, true] {
+        let result = engine.convert_with_opts(
+            "qkbuq", 30, ConvertOptions { sp_raw_lattice: raw, ..Default::default() },
+        ).unwrap();
+        let hit = result.candidates.iter().find(|c| c.text == "请补齐").unwrap();
+        assert_eq!(hit.consumed_length, 5);
+        assert_eq!(hit.meta.learn_code, Some(("qingbuqi".into(), 1 | 16 | 64)));
+        assert!(result.candidates.iter().any(|c| c.text == "请" && c.consumed_length == 2));
+    }
+    engine.set_blocked_words(Arc::new(HashSet::from(["补齐".to_string()])));
+    let r = engine.convert("qkbuq", 30).unwrap();
+    assert!(!texts(&r).contains(&"请补齐"));
+    assert!(texts(&r).contains(&"请补去"));
+}
+
+#[test]
 fn residual_sentence_keeps_input_but_learns_completed_dictionary_reading() {
     let eng = sp_fp_engine(
         "residual_canonical_reading",
