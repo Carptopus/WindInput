@@ -27,6 +27,14 @@
 
 ---
 
+## 2026-12-29 · 英文历史、同码预测选择和用户词残码补全（Fork candidate）
+- 合入：Fork 分支，范围为主拼音候选及拼音词库补全。
+- 变化：输入 sdk 时，原来仅英文方案用过的 SDK 也能参与混选调频，同一选择不叠加两份次数。输入天气的编码时，反复在该码下选择天气预报可以提升预测，用完整码选择不会给该预测同码积分。用户或临时词深蓝在开启 s/sh 后也能用 senl 召回。
+- 触发条件：英文混选及拼音调频开启，多字预测的同码学习适用于 promote_prefix=single，残码补全需开启对应模糊音。
+- 回退旧行为：无单独兼容开关。关闭调频、设 promote_prefix=none 或关闭相应模糊音可分别禁用相关能力。
+- 钉住的测试：english_candidates_tests::selected_english_frequency_is_reused_from_store_after_reopening_coordinator、freq_rerank_tests::prediction_needs_same_input_choices_under_single、pinyin::prefix::tests::store_trailing_partial_preserves_origin_canonical_code_and_switches。
+- 来源：内部回归。
+
 ## 2026-12-26 · 主拼音候选统一调频（Fork candidate）
 
 - 在形码、英文与混合整词全部加入后统一处理偏好。无历史时保留默认匹配顺序，重复选择可以让完整候选跨来源前移。精确快捷短语、手动置顶和删除仍受保护。

@@ -938,7 +938,7 @@ impl Coordinator {
         let mut probe: Vec<(String, String, String)> = Vec::new();
         // 词频按 `freq_text()` 查（与写端同键），重排纯函数按候选 `text` 认记录，故另收一份 `text`。
         // 两者只在模板展开 / 大小写投影过的候选上不同。
-        let mut rec_keys: Vec<&str> = Vec::new();
+        let mut rec_keys = Vec::new();
         for c in candidates.iter() {
             // 短语不参与词频（写端对称跳过）：其次序由短语定义决定，求值型短语的文本逐日变化。
             if c.is_phrase {
@@ -967,23 +967,37 @@ impl Coordinator {
             } else {
                 &schema
             };
-            probe.push((
-                sid.to_string(),
-                Self::freq_code_with(code, c, settings.english_code_by_input),
-                c.freq_text().to_string(),
-            ));
-            rec_keys.push(&c.text);
+            let freq_code = Self::freq_code_with(code, c, settings.english_code_by_input);
+            // 英文方案的旧记录仅供主拼音下同码的完整英文词参考。键用投影前的
+            // 词库写法，保留大小写；不让英文补全、别名和混合词借用别的历史。
+            let inherit_english = composed_floor.is_some()
+                && c.source == CandidateSource::English
+                && c.freq_text().eq_ignore_ascii_case(code)
+                && wind_engine::freq_rerank::choice_eligible(c, code);
+            rec_keys.push((&c.text, probe.len(), inherit_english));
+            probe.push((sid.to_owned(), freq_code, c.freq_text().to_owned()));
+            if inherit_english {
+                probe.push((
+                    ENGLISH_SCHEMA.to_owned(),
+                    code.to_ascii_lowercase(),
+                    c.freq_text().to_owned(),
+                ));
+            }
         }
         let found = store.get_freq_batch(&probe).unwrap_or_default();
-        // 只为命中的候选 clone 文本：多数候选没有词频记录。
-        let mut recs: std::collections::HashMap<String, FreqRecord> = rec_keys
-            .into_iter()
-            .zip(found)
-            .filter_map(|(t, r)| match r {
-                Some(r) if r.count > 0 => Some((t.to_string(), r)),
-                _ => None,
-            })
-            .collect();
+        // 同一次选择可能在两个方案都有记录。仅合并本轮排序证据，不复制或累加次数。
+        let mut recs = std::collections::HashMap::<String, FreqRecord>::new();
+        for (text, index, inherit_english) in rec_keys {
+            let mut record = found.get(index).copied().flatten();
+            if inherit_english && let Some(&Some(other)) = found.get(index + 1) {
+                let r = record.get_or_insert(other);
+                r.count = r.count.max(other.count);
+                r.last_used = r.last_used.max(other.last_used);
+            }
+            if let Some(r) = record.filter(|r| r.count > 0) {
+                recs.insert(text.to_owned(), r);
+            }
+        }
         recs.extend(extra);
         if recs.is_empty() {
             return;

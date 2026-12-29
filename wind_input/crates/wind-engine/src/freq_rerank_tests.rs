@@ -70,6 +70,34 @@ fn composed_choices_share_one_competition_in_both_directions() {
 }
 
 #[test]
+fn prediction_needs_same_input_choices_under_single() {
+    let rank = |policy, points, partial| {
+        let mut prediction = pin("天气预报", 1);
+        prediction.is_prefix = true;
+        prediction.completion_extra_syllables = 2;
+        prediction.is_partial = partial;
+        let mut list = [pin("天气", 100), prediction];
+        rerank_composed(
+            &mut list,
+            &recs(&[("天气", 300, NOW - 60), ("天气预报", 5000, NOW)]),
+            &HashMap::from([("天气预报".to_owned(), points)]),
+            NOW,
+            FreqProfile::default(),
+            policy,
+            "tianqi",
+            0,
+        );
+        list[0].text.clone()
+    };
+    assert_eq!(rank(PromotePrefix::Single, 0, false), "天气");
+    assert_eq!(rank(PromotePrefix::Single, 1, false), "天气");
+    assert_eq!(rank(PromotePrefix::Single, 4, false), "天气预报");
+    assert_eq!(rank(PromotePrefix::Single, 4, true), "天气");
+    assert_eq!(rank(PromotePrefix::None, 4, false), "天气");
+    assert_eq!(rank(PromotePrefix::All, 4, false), "天气预报");
+}
+
+#[test]
 fn composed_history_preserves_segments_and_distant_predictions() {
     for case in [
         "partial",

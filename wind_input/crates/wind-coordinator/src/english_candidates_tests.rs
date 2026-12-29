@@ -631,6 +631,32 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
         coord.rank_composed_candidates(&mut cands, &code, 1);
         assert_eq!(cands[0].text, word);
     }
+    // 模拟仅有英文方案历史的旧用户。拼音下按原文读取，单纯查询不回填另一份计数。
+    let ranked = |word: &str| {
+        let code = word.to_ascii_lowercase();
+        let mut list = vec![
+            collision_chinese("甲", &code),
+            collision_english(word),
+        ];
+        coord.rank_composed_candidates(&mut list, &code, 1);
+        list[0].text.clone()
+    };
+    for _ in 0..12 {
+        store.record_freq("english", "sdk", "SDK").unwrap();
+    }
+    assert_eq!(ranked("SDK"), "SDK");
+    assert_eq!(ranked("sdk"), "甲");
+    assert!(store.get_freq("pinyin", "sdk", "SDK").unwrap().is_none());
+    assert_eq!(store.get_freq("english", "sdk", "SDK").unwrap().unwrap().count, 12);
+
+    // 两边各一条同一选择，合并时取最大值。若相加为两次，第 2 位会超过第 1 位。
+    for schema in ["pinyin", "english"] {
+        store.record_freq(schema, "ide", "IDE").unwrap();
+    }
+    assert_eq!(ranked("IDE"), "甲");
+    store.record_freq("english", "ide", "IDE").unwrap();
+    assert_eq!(ranked("IDE"), "IDE");
+
     cfg.schema.pinyin.frequency.enabled = false;
     let disabled = Coordinator::new_headless_with_store(cfg, Some(&root), store);
     let mut cands = vec![collision_chinese("甲", "ai"), collision_english("AI")];

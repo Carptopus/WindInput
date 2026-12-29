@@ -21,23 +21,16 @@ impl PinyinEngine {
     ) -> Vec<PrefixHit> {
         let completed_len: usize = syllables.iter().map(String::len).sum();
         let scan = |prefix: &str, completed: usize| {
-            if closed_initial {
-                let mut hits = Vec::new();
-                for vowel in ["a", "e", "i", "o", "u"] {
-                    hits.extend(self.dict.search_prefix_with_boundary_syllable_capped(
-                        &format!("{prefix}{vowel}"),
-                        limit,
-                        cap,
-                        completed,
-                    ));
-                }
-                hits.sort_by_key(|h| std::cmp::Reverse(h.weight));
-                hits.truncate(limit);
-                hits
-            } else {
-                self.dict
-                    .search_prefix_with_boundary_syllable_capped(prefix, limit, cap, completed)
-            }
+            scan_prefix(
+                prefix,
+                closed_initial,
+                limit,
+                |p| {
+                    self.dict
+                        .search_prefix_with_boundary_syllable_capped(p, limit, cap, completed)
+                },
+                |h| h.weight,
+            )
         };
         let mut out: Vec<_> = scan(query, completed_len)
             .into_iter()
@@ -63,25 +56,18 @@ impl PinyinEngine {
         ) {
             let prefix = format!("{variant}{}", &query[completed_len..]);
             for mut hit in scan(&prefix, variant.len()) {
-                let boundary = effective_boundary(&hit.code, hit.boundary, &self.trie);
-                // 词条后半部不参与变体切分比较；但前半部必须与转换出的完整音节逐段一致。
-                let mask = if variant.len() < 64 {
-                    (1u64 << variant.len()) - 1
-                } else {
-                    u64::MAX
-                };
-                let Some((edits, typed)) = fuzzy_shape_edits(&shapes, boundary & mask) else {
+                let Some((edits, canonical)) = self.rewrite_fuzzy_prefix(
+                    completed,
+                    variant.len(),
+                    &shapes,
+                    &mut hit.code,
+                    &mut hit.boundary,
+                ) else {
                     continue;
                 };
                 if !seen.insert(hit.text.clone()) {
                     continue;
                 }
-                let canonical = (hit.code.clone(), hit.boundary);
-                // 与精确模糊召回同样保留所打码域，避免 s→sh 改变码长后，后面的边界闸门
-                // 把已通过词库校验的补全再次删除。规范码只供学习，不写回模糊码。
-                hit.code = format!("{completed}{}", &hit.code[variant.len()..]);
-                let tail = boundary.checked_shr(variant.len() as u32).unwrap_or(0);
-                hit.boundary = typed | tail.checked_shl(completed_len as u32).unwrap_or(0);
                 hit.weight = fuzzy_penalized(hit.weight, self.fuzzy_config.penalty_edits(edits));
                 out.push(PrefixHit {
                     hit,
@@ -92,6 +78,123 @@ impl PinyinEngine {
         }
         out
     }
+
+    /// 用户层与系统层采用同样的残码、边界与规范码口径；仅查询载体及来源元数据不同。
+    #[allow(clippy::too_many_arguments)] // 与系统补全共用查询参数，额外指定 store 来源。
+    pub(super) fn store_prefix_with_fuzzy(
+        &self,
+        store: &DictManager,
+        query: &str,
+        syllables: &[String],
+        fixed: bool,
+        closed_initial: bool,
+        limit: usize,
+        cap: u32,
+    ) -> Vec<Candidate> {
+        let completed_len: usize = syllables.iter().map(String::len).sum();
+        let scan = |prefix: &str, completed: usize| {
+            let mut hits = scan_prefix(
+                prefix,
+                closed_initial,
+                limit,
+                |p| store.search_prefix_capped(p, limit, cap, completed),
+                |c| c.weight,
+            );
+            // 无边界旧数据在词库层无法裁剪；在并入同文候选前补查，免得超限词借合并提权。
+            hits.retain(|c| {
+                wind_dict::cached::prefix_entry_keep(
+                    effective_boundary(&c.code, c.boundary, &self.trie),
+                    c.code.len(),
+                    cap,
+                    completed,
+                )
+            });
+            hits
+        };
+        let mut out = scan(query, completed_len);
+        if completed_len == 0 || completed_len == query.len() || out.len() >= limit {
+            return out;
+        }
+        let completed = &query[..completed_len];
+        // 与整码 store 召回一样不借系统词库判断前缀存在性；用户独有的词不能被系统库否决。
+        // fuzzy_codes 的逐层预算限制组合数；每次扫描下推 cap/边界，且总产出不超过 limit。
+        for (variant, shapes) in self.fuzzy_codes(
+            completed,
+            syllables,
+            fixed,
+            &self.fuzzy_config,
+            false,
+            &|_| true,
+        ) {
+            let prefix = format!("{variant}{}", &query[completed_len..]);
+            for mut c in scan(&prefix, variant.len()) {
+                let Some((edits, canonical)) = self.rewrite_fuzzy_prefix(
+                    completed,
+                    variant.len(),
+                    &shapes,
+                    &mut c.code,
+                    &mut c.boundary,
+                ) else {
+                    continue;
+                };
+                c.meta.store_code = Some(canonical.0.as_str().into());
+                c.meta.learn_code = Some(canonical);
+                c.weight = fuzzy_penalized(c.weight, self.fuzzy_config.penalty_edits(edits));
+                c.is_fuzzy = edits > 0;
+                if let Some(existing) = out.iter_mut().find(|h| h.text == c.text) {
+                    merge_store_origin_and_code(existing, &c, true);
+                    continue;
+                }
+                out.push(c);
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+
+    fn rewrite_fuzzy_prefix(
+        &self,
+        completed: &str,
+        variant_len: usize,
+        shapes: &[FuzzyCodeShape],
+        code: &mut String,
+        boundary: &mut u64,
+    ) -> Option<(usize, (String, u64))> {
+        let effective = effective_boundary(code, *boundary, &self.trie);
+        // 后半部不参与变体切分比较；前半部必须与转换出的完整音节逐段一致。
+        let mask = 1u64
+            .checked_shl(variant_len as u32)
+            .map_or(u64::MAX, |bit| bit - 1);
+        let (edits, typed) = fuzzy_shape_edits(shapes, effective & mask)?;
+        let canonical = (code.clone(), *boundary);
+        // 保留所打码域，使长度变化后仍能通过后续边界闸门；规范码只供学习和删除。
+        *code = format!("{completed}{}", &code[variant_len..]);
+        let tail = effective.checked_shr(variant_len as u32).unwrap_or(0);
+        *boundary = typed | tail.checked_shl(completed.len() as u32).unwrap_or(0);
+        Some((edits, canonical))
+    }
+}
+
+/// 双拼封闭声母只补其韵母，避免 z/c/s 偷渡为 zh/ch/sh；两种词库共享此约束。
+fn scan_prefix<T>(
+    prefix: &str,
+    closed_initial: bool,
+    limit: usize,
+    scan: impl Fn(&str) -> Vec<T>,
+    weight: impl Fn(&T) -> i32,
+) -> Vec<T> {
+    if !closed_initial {
+        return scan(prefix);
+    }
+    let mut hits: Vec<_> = ["a", "e", "i", "o", "u"]
+        .into_iter()
+        .flat_map(|vowel| scan(&format!("{prefix}{vowel}")))
+        .collect();
+    hits.sort_by_key(|h| std::cmp::Reverse(weight(h)));
+    hits.truncate(limit);
+    hits
 }
 
 #[cfg(test)]
@@ -251,5 +354,201 @@ mod tests {
             let result = eng.convert("sfl", 30).unwrap();
             assert_eq!(result.candidates.iter().any(|c| c.text == "深蓝"), fuzzy);
         }
+    }
+
+    fn with_store_engine(
+        tag: &str,
+        fuzzy: bool,
+        temp: bool,
+        boundary: u64,
+        run: impl FnOnce(PinyinEngine, Arc<wind_store::Store>),
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "wind_store_prefix_{}_{}",
+            std::process::id(),
+            tag,
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let store = Arc::new(wind_store::Store::open(dir.join("test.redb")).unwrap());
+            if temp {
+                store
+                    .learn_temp_word("pinyin", "shalujianta", "杀戮尖塔", 1000, boundary)
+                    .unwrap();
+            } else {
+                store
+                    .add_user_word("pinyin", "shalujianta", "杀戮尖塔", 1000, boundary)
+                    .unwrap();
+            }
+            let dm = DictManager::new();
+            dm.register_layer(Box::new(wind_store::StoreUserLayer::new(
+                store.clone(),
+                "pinyin",
+            )));
+            dm.register_layer(Box::new(wind_store::StoreTempLayer::new(
+                store.clone(),
+                "pinyin",
+            )));
+            let mut eng = engine(tag, fuzzy, true);
+            // 只允许用户/临时层召回，排除系统词、整句与简拼路径替前缀补全交出答案。
+            eng.dict = CachedDict::Memory(CodetableDict::empty());
+            eng.config.use_smart_compose = false;
+            eng.config.enable_abbrev = false;
+            run(eng.with_store_layers(Arc::new(dm)), store);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn store_trailing_partial_preserves_origin_canonical_code_and_switches() {
+        let canonical_boundary = (1 << 0) | (1 << 3) | (1 << 5) | (1 << 9);
+        for temp in [false, true] {
+            for fuzzy in [false, true] {
+                for boundary in [0, canonical_boundary] {
+                    let tag = format!("matrix_{temp}_{fuzzy}_{boundary}");
+                    with_store_engine(&tag, fuzzy, temp, boundary, |eng, _| {
+                        for raw in [false, true] {
+                            for input in ["salujmt", "ualujmt", "salujmta", "ualujmta"] {
+                                let result = eng
+                                    .convert_with_opts(
+                                        input,
+                                        30,
+                                        ConvertOptions {
+                                            sp_raw_lattice: raw,
+                                            ..Default::default()
+                                        },
+                                    )
+                                    .unwrap();
+                                let hits: Vec<_> = result
+                                    .candidates
+                                    .iter()
+                                    .filter(|c| c.text == "杀戮尖塔")
+                                    .collect();
+                                let expected = fuzzy || input.starts_with('u');
+                                assert_eq!(
+                                    hits.len(),
+                                    usize::from(expected),
+                                    "{input}, temp={temp}, fuzzy={fuzzy}, boundary={boundary}, raw={raw}",
+                                );
+                                if let Some(hit) = hits.first() {
+                                    assert_eq!(hit.consumed_length, input.len(), "{input}");
+                                    assert_eq!(hit.meta.is_user_dict, !temp);
+                                    assert_eq!(hit.meta.is_temp_dict, temp);
+                                    let canonical = hit
+                                        .meta
+                                        .learn_code
+                                        .as_ref()
+                                        .map(|(code, _)| code.as_str())
+                                        .unwrap_or(&hit.code);
+                                    assert_eq!(canonical, "shalujianta", "{input}");
+                                    if input.starts_with('s') {
+                                        assert_eq!(
+                                            hit.meta.store_code.as_deref(),
+                                            Some("shalujianta"),
+                                        );
+                                        assert_eq!(
+                                            hit.meta.learn_code,
+                                            Some(("shalujianta".into(), boundary)),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn store_fuzzy_prefix_rejects_wrong_boundaries_and_overlong_completion() {
+        for boundary in [0, 1, (1 << 0) | (1 << 3) | (1 << 5) | (1 << 9)] {
+            with_store_engine(
+                &format!("bounds_{boundary}"),
+                true,
+                false,
+                boundary,
+                |eng, _| {
+                    let syllables = vec!["sa".into(), "lu".into(), "jian".into()];
+                    let dm = eng.store_layers.as_ref().unwrap();
+                    for cap in [3, 4] {
+                        let hits = eng.store_prefix_with_fuzzy(
+                            dm,
+                            "salujiant",
+                            &syllables,
+                            true,
+                            false,
+                            30,
+                            cap,
+                        );
+                        assert_eq!(
+                            hits.iter().any(|c| c.text == "杀戮尖塔"),
+                            boundary != 1 && cap == 4,
+                            "boundary={boundary}, cap={cap}",
+                        );
+                    }
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn store_prefix_is_shared_by_short_words_and_fullpinyin() {
+        with_store_engine("short_fullpinyin", true, true, 0, |mut eng, store| {
+            store
+                .learn_temp_word("pinyin", "shenlan", "深蓝", 600, (1 << 0) | (1 << 4))
+                .unwrap();
+            let result = eng.convert("sfl", 30).unwrap();
+            let short = result.candidates.iter().find(|c| c.text == "深蓝").unwrap();
+            assert_eq!(short.consumed_length, 3);
+            assert!(short.meta.is_temp_dict);
+            assert_eq!(short.meta.learn_code.as_ref().unwrap().0, "shenlan");
+
+            eng.shuangpin = None;
+            let result = eng.convert("salujiant", 30).unwrap();
+            let full = result
+                .candidates
+                .iter()
+                .find(|c| c.text == "杀戮尖塔")
+                .unwrap();
+            assert_eq!(full.consumed_length, 9);
+            assert_eq!(full.meta.learn_code, Some(("shalujianta".into(), 0)));
+        });
+    }
+
+    #[test]
+    fn store_prefix_uses_closed_initials_and_completion_budget() {
+        with_store_engine("closed_budget", true, false, 0, |mut eng, store| {
+            store
+                .add_user_word("pinyin", "nianhao", "年号", 100, (1 << 0) | (1 << 4))
+                .unwrap();
+            store
+                .learn_temp_word("pinyin", "lianhao", "连号", 1000, (1 << 0) | (1 << 4))
+                .unwrap();
+            store
+                .learn_temp_word("pinyin", "nishan", "泥山", 1000, (1 << 0) | (1 << 2))
+                .unwrap();
+            eng.fuzzy_config.n_l = true;
+            let dm = eng.store_layers.as_ref().unwrap();
+            let syllables = vec!["nian".into()];
+            let limited = eng.store_prefix_with_fuzzy(
+                dm, "nianh", &syllables, true, false, 1, 2,
+            );
+            assert_eq!(limited.len(), 1);
+            assert_eq!(limited[0].text, "年号");
+            assert!(!limited[0].is_fuzzy);
+            let expanded = eng.store_prefix_with_fuzzy(
+                dm, "nianh", &syllables, true, false, 30, 2,
+            );
+            let fuzzy = expanded.iter().find(|c| c.text == "连号").unwrap();
+            assert!(fuzzy.is_fuzzy);
+            assert_eq!(fuzzy.meta.learn_code.as_ref().unwrap().0, "lianhao");
+
+            let ni = vec!["ni".into()];
+            let closed = eng.store_prefix_with_fuzzy(dm, "nis", &ni, true, true, 30, 2);
+            assert!(!closed.iter().any(|c| c.text == "泥山"));
+            let open = eng.store_prefix_with_fuzzy(dm, "nis", &ni, true, false, 30, 2);
+            assert!(open.iter().any(|c| c.text == "泥山"));
+        });
     }
 }
