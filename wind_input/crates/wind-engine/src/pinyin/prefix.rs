@@ -369,8 +369,9 @@ mod tests {
             tag,
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        {
+        let data = {
             let store = Arc::new(wind_store::Store::open(dir.join("test.redb")).unwrap());
+            let data = Arc::clone(store.runtime().data());
             if temp {
                 store
                     .learn_temp_word("pinyin", "shalujianta", "杀戮尖塔", 1000, boundary)
@@ -395,16 +396,17 @@ mod tests {
             eng.config.use_smart_compose = false;
             eng.config.enable_abbrev = false;
             run(eng.with_store_layers(Arc::new(dm)), store);
-        }
-        // Windows 上 Store 后台任务可能在最后一个候选释放后才关掉文件。
-        // 只对共享冲突短暂等待；其他错误和持续占用仍使测试失败。
+            data
+        };
+        // spawn_maintain 持有 UserData 的强引用，仍可能创建文件。等到测试独占，
+        // 由本线程同步释放最后一个引用，再清理目录。
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while let Err(err) = std::fs::remove_dir_all(&dir) {
-            if !cfg!(windows) || err.raw_os_error() != Some(32) || std::time::Instant::now() >= deadline {
-                panic!("cannot clean test store {}: {err}", dir.display());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        while Arc::strong_count(&data) > 1 {
+            assert!(std::time::Instant::now() < deadline, "test store still in use");
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        drop(data);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
