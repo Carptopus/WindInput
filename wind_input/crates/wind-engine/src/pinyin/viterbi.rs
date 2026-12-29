@@ -310,6 +310,16 @@ impl ViterbiDecoder {
     /// 按有无语言模型分派到两套实现（对齐 librime `Poet::MakeSentence`），让功能关闭时零开销。
     /// 两份实现的一致性见 `null_grammar_does_not_change_result`。
     pub fn decode(&self, nodes: &[Vec<WordNode>], input_len: usize) -> ViterbiResult {
+        self.decode_with_context(nodes, input_len, None)
+    }
+
+    /// 额外搭配分只在本次解码生效，不改动共享的语法模型或词法分。
+    pub(super) fn decode_with_context(
+        &self,
+        nodes: &[Vec<WordNode>],
+        input_len: usize,
+        extra: Option<&dyn Grammar>,
+    ) -> ViterbiResult {
         if input_len == 0 {
             return ViterbiResult {
                 words: Vec::new(),
@@ -326,9 +336,16 @@ impl ViterbiDecoder {
         let started = (on || enabled!(Level::DEBUG)).then(std::time::Instant::now);
 
         let mut queries = 0u64;
-        let result = match self.grammar.as_deref() {
-            None => Self::decode_dp(nodes, input_len),
-            Some(g) => Self::decode_beam(nodes, input_len, g, &mut queries),
+        let result = if on || extra.is_some() {
+            Self::decode_beam(
+                nodes,
+                input_len,
+                self.grammar.as_deref(),
+                extra,
+                &mut queries,
+            )
+        } else {
+            Self::decode_dp(nodes, input_len)
         };
 
         if let Some(t0) = started {
@@ -575,7 +592,8 @@ impl ViterbiDecoder {
     fn decode_beam(
         nodes: &[Vec<WordNode>],
         input_len: usize,
-        grammar: &dyn Grammar,
+        grammar: Option<&dyn Grammar>,
+        extra: Option<&dyn Grammar>,
         queries: &mut u64,
     ) -> ViterbiResult {
         // dp[i] = 到达位置 i 的候选线集合（按末词区分，至多 BEAM_WIDTH 条，分数降序）。
@@ -620,7 +638,9 @@ impl ViterbiDecoder {
                 *queries += src_states.len() as u64;
                 for src in src_states.iter() {
                     // 对齐 librime `Grammar::Evaluate` 的加法形态。
-                    let ctx_score = grammar.query(&Self::context_of(src), &node.word, is_rear);
+                    let context = Self::context_of(src);
+                    let score = |g: &dyn Grammar| g.query(&context, &node.word, is_rear);
+                    let ctx_score = grammar.map_or(0.0, score) + extra.map_or(0.0, score);
                     let total_prob = src.log_prob + node.log_prob + ctx_score;
                     Self::push_state(target, total_prob, start_pos, &src.word, node);
                 }

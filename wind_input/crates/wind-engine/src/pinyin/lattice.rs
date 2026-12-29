@@ -244,8 +244,8 @@ pub(crate) fn score_node_partial_final(word: &str, weight: i32) -> f64 {
     score_node_inner(word, "", weight, false)
 }
 
-/// `function_word_credit`：是否给单字虚词优待，见 [`score_node_partial_final`]。
-fn score_node_inner(word: &str, code: &str, weight: i32, function_word_credit: bool) -> f64 {
+/// 残码不知道末字的语法角色。单字不给虚词优待，多字也不按尾字奖实词或罚助词。
+fn score_node_inner(word: &str, code: &str, weight: i32, complete_reading: bool) -> f64 {
     const SINGLE_CHAR_PENALTY: f64 = -3.0;
     const FUNCTION_WORD_BONUS: f64 = 2.0; // 虚词加成（Go 原名 functionWordPenalty，值为正）
     const VERB_PARTICLE_PENALTY: f64 = -1.0;
@@ -270,7 +270,7 @@ fn score_node_inner(word: &str, code: &str, weight: i32, function_word_credit: b
     };
 
     // 虚词优待是一件事的两半（加成 + 豁免每词罚），判据绑一次、两处共用，免得改一处漏一处。
-    let function_word = function_word_credit && char_count == 1 && is_function_word(word, code);
+    let function_word = complete_reading && char_count == 1 && is_function_word(word, code);
 
     if char_count == 1 {
         if function_word {
@@ -278,7 +278,7 @@ fn score_node_inner(word: &str, code: &str, weight: i32, function_word_credit: b
         } else {
             log_prob += SINGLE_CHAR_PENALTY;
         }
-    } else if char_count > 1 {
+    } else if complete_reading && char_count > 1 {
         if chars
             .last()
             .map(|c| is_particle_suffix(*c))

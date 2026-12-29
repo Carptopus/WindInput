@@ -1959,6 +1959,127 @@ fn sp_raw_lattice_residual_code_sentence() {
 }
 
 #[test]
+fn residual_sentence_whole_word_keeps_dictionary_identity_and_weight() {
+    let eng = sp_fp_engine(
+        "residual_whole",
+        &[
+            ("千方", "qian fang", 9000),
+            ("千方百计", "qian fang bai ji", 4000),
+            ("千方百记", "qian fang bai ji", 200),
+            ("百", "bai", 140000),
+            ("计", "ji", 8000),
+        ],
+        false,
+    );
+    for raw in [false, true] {
+        let r = eng
+            .convert_with_opts(
+                "qmfhbdj",
+                30,
+                ConvertOptions {
+                    sp_raw_lattice: raw,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let whole = cand_of(&r, "千方百计", 7);
+        let other = cand_of(&r, "千方百记", 7);
+        assert!(!whole.is_synthesized);
+        assert!(!whole.is_sentence_demoted);
+        assert!(whole.is_prefix && whole.is_promoted_completion);
+        assert_eq!(whole.code, "qianfangbaiji");
+        assert_eq!(whole.boundary.count_ones(), 4);
+        assert!(whole.weight > other.weight);
+        assert_eq!(whole.meta.learn_code.as_ref().unwrap().0, "qianfangbaiji");
+    }
+}
+
+#[test]
+fn residual_sentence_uses_longer_word_only_as_context() {
+    let eng = sp_fp_engine(
+        "residual_context",
+        &[
+            ("千方", "qian fang", 9000),
+            ("不", "bu", 300000),
+            ("百", "bai", 140000),
+            ("千方百计", "qian fang bai ji", 4000),
+        ],
+        false,
+    );
+    for raw in [false, true] {
+        let run = || {
+            eng.convert_with_opts(
+                "qmfhb",
+                30,
+                ConvertOptions {
+                    sp_raw_lattice: raw,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        eng.set_blocked_words(Arc::new(HashSet::new()));
+        let r = run();
+        let hit = r.candidates.iter().find(|c| c.text == "千方百").unwrap();
+        assert_eq!(hit.consumed_length, 5);
+        assert_eq!(
+            hit.meta.learn_code,
+            Some(("qianfangbai".into(), 1 | 16 | 256))
+        );
+        assert!(!texts(&r).contains(&"千方不"));
+        eng.set_blocked_words(Arc::new(HashSet::from(["千方百计".to_string()])));
+        let r = run();
+        assert!(texts(&r).contains(&"千方不"));
+        assert!(!texts(&r).contains(&"千方百"));
+    }
+}
+
+#[test]
+fn residual_sentence_uses_reachable_suffix_and_preserves_its_reading() {
+    // 刻意不给「齐」单字，单字残码池无法拼出目标。
+    let engine = sp_fp_engine(
+        "residual_suffix",
+        &[
+            ("请", "qing", 5000),
+            ("补", "bu", 8000),
+            ("去", "qu", 300000),
+            ("补齐", "bu qi", 900),
+        ],
+        false,
+    );
+    for raw in [false, true] {
+        let result = engine
+            .convert_with_opts(
+                "qkbuq",
+                30,
+                ConvertOptions {
+                    sp_raw_lattice: raw,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let hit = result
+            .candidates
+            .iter()
+            .find(|c| c.text == "请补齐")
+            .unwrap();
+        assert_eq!(hit.consumed_length, 5);
+        assert!(hit.is_synthesized);
+        assert_eq!(hit.meta.learn_code, Some(("qingbuqi".into(), 1 | 16 | 64)));
+        assert!(
+            result
+                .candidates
+                .iter()
+                .any(|c| c.text == "请" && c.consumed_length == 2)
+        );
+    }
+    engine.set_blocked_words(Arc::new(HashSet::from(["补齐".to_string()])));
+    let r = engine.convert("qkbuq", 30).unwrap();
+    assert!(!texts(&r).contains(&"请补齐"));
+    assert!(texts(&r).contains(&"请补去"));
+}
+
+#[test]
 fn residual_sentence_keeps_input_but_learns_completed_dictionary_reading() {
     let eng = sp_fp_engine(
         "residual_canonical_reading",

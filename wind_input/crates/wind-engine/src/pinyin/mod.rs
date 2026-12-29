@@ -25,6 +25,7 @@ pub mod octagram;
 pub mod parser;
 mod prefix;
 mod raw_lattice;
+mod residual;
 pub mod scorer;
 pub mod shuangpin;
 pub mod spelling;
@@ -867,7 +868,16 @@ impl PinyinEngine {
     /// 不是的，全被屏蔽则按解码失败返回。无屏蔽或没撞上时就是 `decode`，不多解一次。
     /// 替补不看语法模型（挂了模型时 `decode_nbest` 只回 1 条）。
     fn decode_unblocked(&self, lattice: &[Vec<WordNode>], len: usize) -> viterbi::ViterbiResult {
-        let result = self.viterbi.decode(lattice, len);
+        self.decode_with_evidence(lattice, len, None)
+    }
+
+    fn decode_with_evidence(
+        &self,
+        lattice: &[Vec<WordNode>],
+        len: usize,
+        evidence: Option<&dyn grammar::Grammar>,
+    ) -> viterbi::ViterbiResult {
+        let result = self.viterbi.decode_with_context(lattice, len, evidence);
         let blocked = self.blocked_words();
         if !sentence_blocked(&blocked, &result.words) {
             return result;
@@ -3301,7 +3311,24 @@ impl PinyinEngine {
 
         timer.mark("sent");
 
-        // 2c. 残码补全整句解码：尾部残码作为「待定音节」入图，由 LM 选出最优单字
+        let trailing_partial = completed != query;
+        // 双拼里 z/c/s 键只管 z/c/s 声母，是封闭声母，zh/ch/sh 另占 v/i/u 键。全拼的尾部 `z` 可能续成
+        // `zh`，query 域里却写成同一个 `z`，按字符前缀查会把 zh* 一并扫进来。这里把封闭声母展开成
+        // 「声母 + 元音」五个前缀（z 后只能接 a/e/i/o/u），天然不含 zh*。开了对应模糊音则 zh 本就算 z，
+        // 照常按单前缀查。以引擎解出的 `partial_initial` 为准，不从 query 上切尾巴。
+        let closed_initial = trailing_partial
+            && sp_result
+                .as_ref()
+                .filter(|r| r.has_partial)
+                .and_then(|r| r.partial_initial.as_deref())
+                .is_some_and(|init| match init {
+                    "z" => !self.fuzzy_config.zh_z,
+                    "c" => !self.fuzzy_config.ch_c,
+                    "s" => !self.fuzzy_config.sh_s,
+                    _ => false,
+                });
+
+        // 2c. 残码补全整句解码：单字和覆盖末键的多字词同图竞争
         //     （`buzhidaok` → 「不知道看」）。必须另起一条路径：step 2 的图建在 `completed` 上，
         //     残码末端没有槽位。两条路径的产出都保留（不同 `consumed_length` 层），分步上屏依赖
         //     这一点，改成「用残码整句替换 step 2 结果」会破坏它。见 docs/architecture/candidate-sorting-rules.md §4.2。
@@ -3353,7 +3380,7 @@ impl PinyinEngine {
             && !has_sep
             && !matches!(raw_step2c, Some(None))
         {
-            let (lattice, full_len) = if let Some(Some((lattice, end, spans))) = raw_step2c {
+            let (mut lattice, full_len) = if let Some(Some((lattice, end, spans))) = raw_step2c {
                 raw_partial_consumed = end;
                 raw_partial_spans = spans;
                 (lattice, end)
@@ -3398,7 +3425,31 @@ impl PinyinEngine {
             };
             let result = {
                 let _t = crate::prof::span(crate::prof::Stage::Step2c);
-                self.decode_unblocked(&lattice, full_len)
+                let partial = &query[completed_len..];
+                // 双拼不跨过失配回写段或手动分隔符。全拼沿用已经确定的连续切分。
+                let evidence = if !has_manual_sep
+                    && sp_result.as_ref().is_none_or(|sp| {
+                        sp.partial_initial.as_deref() == Some(partial)
+                            && sp.syllables.len() == syllables.len()
+                    }) {
+                    let spans = sp_result
+                        .as_ref()
+                        .filter(|_| raw_partial_consumed != 0)
+                        .map(|sp| sp.syllables.as_slice());
+                    self.add_residual_words(
+                        &mut lattice,
+                        &syllables,
+                        partial,
+                        spans,
+                        closed_initial,
+                    )
+                } else {
+                    None
+                };
+                match evidence {
+                    Some(ref hints) => self.decode_with_evidence(&lattice, full_len, Some(hints)),
+                    None => self.decode_unblocked(&lattice, full_len),
+                }
             };
             if !result.words.is_empty() && result.log_prob.is_finite() {
                 let sentence: String = result.words.join("");
@@ -3450,8 +3501,8 @@ impl PinyinEngine {
                             natural_order: 0,
                             source: CandidateSource::Pinyin,
                             is_sentence: true,
-                            // 新建整句 = 引擎合成的解读，词库无此词条（同文合并那三处刻意不设）。
-                            is_synthesized: true,
+                            // 一条边直接覆盖全部输入是已有词，不能触发单段自动造词。
+                            is_synthesized: result.words.len() > 1,
                             boundary: sent_boundary,
                             meta: wind_candidate::CandidateMeta {
                                 learn_code: sent_learn,
@@ -3633,7 +3684,6 @@ impl PinyinEngine {
         // 单字会淹掉「没有」。`is_prefix` 恒表结构真值，排序提升与结构事实拆开。无残码时不提升。
         // 上浮特权不是无条件的：用「补全距离 + 置信度 + 名额」约束（见 `COMPLETION_*` 常量），
         // 距离不能单独用，判别力在 weight。boundary=0 → 距离算作 0 → 放行。
-        let trailing_partial = completed != query;
         let completed_syls = syllables.len() as u32;
         // 输入自身表达的音节数：完整音节 + 尾部残码算起头的一个。与
         // `should_promote_user_completion` 的 `started` 同义，也是 step 6.3 闸门的尺子。
@@ -3664,21 +3714,6 @@ impl PinyinEngine {
         // 下面按权重排序目前与上游返回序重复，但「名额按权重发」是本逻辑的要求，不寄存在上游
         // 的实现细节上。
         // 单音节整音节输入下本步注定只剩精确匹配（step 1 已给），整段跳过，见该函数。
-        // 双拼里 z/c/s 键只管 z/c/s 声母，是封闭声母，zh/ch/sh 另占 v/i/u 键。全拼的尾部 `z` 可能续成
-        // `zh`，query 域里却写成同一个 `z`，按字符前缀查会把 zh* 一并扫进来。这里把封闭声母展开成
-        // 「声母 + 元音」五个前缀（z 后只能接 a/e/i/o/u），天然不含 zh*。开了对应模糊音则 zh 本就算 z，
-        // 照常按单前缀查。以引擎解出的 `partial_initial` 为准，不从 query 上切尾巴。
-        let closed_initial = trailing_partial
-            && sp_result
-                .as_ref()
-                .filter(|r| r.has_partial)
-                .and_then(|r| r.partial_initial.as_deref())
-                .is_some_and(|init| match init {
-                    "z" => !self.fuzzy_config.zh_z,
-                    "c" => !self.fuzzy_config.ch_c,
-                    "s" => !self.fuzzy_config.sh_s,
-                    _ => false,
-                });
         let prefix_hits: Vec<_> = if prefix_completion_is_exact_only(trailing_partial, syllable_cap)
         {
             Vec::new()
@@ -3748,6 +3783,30 @@ impl PinyinEngine {
             // 两者口径不同：折扣用 `distance`（比已完成音节多几个，衡量可信度衰减），档位要的是
             // 比输入自身表达的音节数多几个（`meiy` 的「没有」恰好对齐、不该降档）。
             let extra = distance.saturating_sub(u32::from(trailing_partial));
+            // 2c 早于词典补全。同文去重前恢复同一读音的词典身份和正常补全权重，
+            // 否则整词一旦赢了解码反而只剩扣过路径惩罚的分数，还被当作临时造词。
+            if trailing_partial
+                && distance == 1
+                && let Some(existing) = candidates
+                    .iter_mut()
+                    .find(|c| c.is_sentence && c.code == query && c.text == h.text)
+                && let Some(canon) = &existing.meta.learn_code
+                && learn_code.as_ref().map_or_else(
+                    || canon.0 == h.code && canon.1 == h.boundary,
+                    |other| canon == other,
+                )
+            {
+                existing.is_synthesized = false;
+                existing.is_fuzzy = is_fuzzy;
+                // 消费了所有按键，末音节仍是补全。保留完整的词典码和结构标记，
+                // 否则混输会把它当成精确拼音，挤在真正匹配整串的英文或混合词之前。
+                existing.is_prefix = true;
+                existing.is_promoted_completion = true;
+                existing.code = h.code;
+                existing.boundary = h.boundary;
+                existing.weight = existing.weight.max(completion_penalized(h.weight, distance));
+                continue;
+            }
             let before = candidates.len();
             push_unique(
                 &mut candidates,
@@ -4265,7 +4324,7 @@ impl PinyinEngine {
                 .iter()
                 .filter(|c| {
                     c.is_prefix
-                        && !c.is_fuzzy
+                        && (!c.is_fuzzy || (completed_syls >= 2 && self.fuzzy_config.equal_rank))
                         && c.boundary.count_ones() == completed_syls + 1
                         // 置信度下限，见 SENTENCE_YIELD_WEIGHT_FLOOR：没有它，
                         // `zhonghuar` 的「种花人」(w=0) 就能把整句「中华」顶掉并压成 -1。
@@ -4278,7 +4337,11 @@ impl PinyinEngine {
         };
         if let Some(max_w) = exhausting_completion_max {
             let target = max_w.saturating_sub(1);
+            // 2c 的单边整词也用完了残码。与其余完整补全按同一词频比较，不向弱备选让位。
             for c in candidates.iter_mut().filter(|c| c.is_sentence) {
+                if !c.is_synthesized && (c.is_prefix || c.code == query) {
+                    continue;
+                }
                 if c.weight > target {
                     c.weight = target;
                     c.is_sentence_demoted = true;
