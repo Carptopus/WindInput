@@ -396,7 +396,15 @@ mod tests {
             eng.config.enable_abbrev = false;
             run(eng.with_store_layers(Arc::new(dm)), store);
         }
-        std::fs::remove_dir_all(dir).unwrap();
+        // Windows 上 Store 后台任务可能在最后一个候选释放后才关掉文件。
+        // 只对共享冲突短暂等待；其他错误和持续占用仍使测试失败。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while let Err(err) = std::fs::remove_dir_all(&dir) {
+            if !cfg!(windows) || err.raw_os_error() != Some(32) || std::time::Instant::now() >= deadline {
+                panic!("cannot clean test store {}: {err}", dir.display());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]
