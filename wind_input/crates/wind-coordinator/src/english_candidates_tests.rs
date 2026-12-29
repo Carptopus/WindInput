@@ -623,15 +623,10 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
     for _ in 0..2 {
         store.record_freq("english", "api", "API").unwrap();
     }
+    // 协调器的共享引擎可能继续持有原 Store。显式落盘后用新实例只读验证，
+    // 不要求原实例的所有共享引用都已销毁。
     store.flush_user_data().unwrap();
-    let data = Arc::clone(store.runtime().data());
     drop(store);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while Arc::strong_count(&data) > 1 {
-        assert!(std::time::Instant::now() < deadline, "test store still in use");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    drop(data);
     let store = Arc::new(Store::open(&root.join("user.redb")).unwrap());
     let coord = Coordinator::new_headless_with_store(cfg.clone(), Some(&root), store.clone());
     assert_eq!(
