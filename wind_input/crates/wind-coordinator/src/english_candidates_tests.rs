@@ -606,7 +606,7 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
             }
         }
     }
-    // 只在首次打开的可写实例准备历史。重开时即使后台落盘仍持有锁，也只需读。
+    // 只在首次打开的可写实例准备历史。
     for _ in 0..12 {
         store.record_freq("english", "sdk", "SDK").unwrap();
     }
@@ -619,7 +619,14 @@ fn selected_english_frequency_is_reused_from_store_after_reopening_coordinator()
         store.record_freq("english", "api", "API").unwrap();
     }
     store.flush_user_data().unwrap();
+    let data = Arc::clone(store.runtime().data());
     drop(store);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while Arc::strong_count(&data) > 1 {
+        assert!(std::time::Instant::now() < deadline, "test store still in use");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(data);
     let store = Arc::new(Store::open(&root.join("user.redb")).unwrap());
     let coord = Coordinator::new_headless_with_store(cfg.clone(), Some(&root), store.clone());
     assert_eq!(
