@@ -1986,6 +1986,9 @@ fn residual_sentence_whole_word_keeps_dictionary_identity_and_weight() {
         let other = cand_of(&r, "千方百记", 7);
         assert!(!whole.is_synthesized);
         assert!(!whole.is_sentence_demoted);
+        assert!(whole.is_prefix && whole.is_promoted_completion);
+        assert_eq!(whole.code, "qianfangbaiji");
+        assert_eq!(whole.boundary.count_ones(), 4);
         assert!(whole.weight > other.weight);
         assert_eq!(whole.meta.learn_code.as_ref().unwrap().0, "qianfangbaiji");
     }

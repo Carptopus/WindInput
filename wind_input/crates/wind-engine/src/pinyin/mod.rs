@@ -3787,9 +3787,9 @@ impl PinyinEngine {
             // 否则整词一旦赢了解码反而只剩扣过路径惩罚的分数，还被当作临时造词。
             if trailing_partial
                 && distance == 1
-                && let Some(existing) = candidates.iter_mut().find(|c| {
-                    c.is_sentence && c.code == query && c.text == h.text
-                })
+                && let Some(existing) = candidates
+                    .iter_mut()
+                    .find(|c| c.is_sentence && c.code == query && c.text == h.text)
                 && let Some(canon) = &existing.meta.learn_code
                 && learn_code.as_ref().map_or_else(
                     || canon.0 == h.code && canon.1 == h.boundary,
@@ -3798,6 +3798,12 @@ impl PinyinEngine {
             {
                 existing.is_synthesized = false;
                 existing.is_fuzzy = is_fuzzy;
+                // 消费了所有按键，末音节仍是补全。保留完整的词典码和结构标记，
+                // 否则混输会把它当成精确拼音，挤在真正匹配整串的英文或混合词之前。
+                existing.is_prefix = true;
+                existing.is_promoted_completion = true;
+                existing.code = h.code;
+                existing.boundary = h.boundary;
                 existing.weight = existing.weight.max(completion_penalized(h.weight, distance));
                 continue;
             }
@@ -4333,7 +4339,7 @@ impl PinyinEngine {
             let target = max_w.saturating_sub(1);
             // 2c 的单边整词也用完了残码。与其余完整补全按同一词频比较，不向弱备选让位。
             for c in candidates.iter_mut().filter(|c| c.is_sentence) {
-                if !c.is_synthesized && c.code == query {
+                if !c.is_synthesized && (c.is_prefix || c.code == query) {
                     continue;
                 }
                 if c.weight > target {
