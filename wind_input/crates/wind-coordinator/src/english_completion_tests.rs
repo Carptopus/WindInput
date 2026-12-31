@@ -57,6 +57,26 @@ fn three_keys_require_history_four_keys_allow_unseen_and_preserve_spelling() {
 }
 
 #[test]
+fn same_prefix_choice_beats_more_popular_spelling_without_leaking_to_other_codes() {
+    let mut common = word("Rendered");
+    common.weight = 10_000;
+    let hits = vec![common, word("Renderer"), word("Rendering")];
+    let usage = HashMap::from([("Renderer".into(), 9.0), ("Rendering".into(), 1.0)]);
+    let choice = HashMap::from([("Rendering".into(), 2)]);
+    let learned = rank(hits.clone(), 4, &usage, &choice);
+    assert_eq!(learned[0].cand.text, "Rendering");
+    assert!(learned[0].preferred);
+    let other = rank(hits.clone(), 5, &usage, &HashMap::new());
+    assert_eq!(other[0].cand.text, "Renderer");
+    assert!(!other[0].preferred);
+    // 清空历史后，孤立偏好不应让三键补全重现，也不能抢四键首位。
+    assert!(rank(hits.clone(), 3, &HashMap::new(), &choice).is_empty());
+    let cleared = rank(hits, 4, &HashMap::new(), &choice);
+    assert!(cleared.iter().all(|w| !w.preferred && w.votes == 0));
+    assert_eq!(cleared[0].cand.text, "Rendered");
+}
+
+#[test]
 fn exact_english_chinese_and_short_pages_keep_order_and_all_words() {
     let hits = vec![word("Printed"), word("Printer"), word("Printing")];
     for size in [1, 2, 3, 5, 7, 10] {
