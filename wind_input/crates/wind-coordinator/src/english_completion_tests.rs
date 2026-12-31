@@ -100,10 +100,9 @@ fn fallback_keeps_mixed_terms_and_exposes_words_beyond_the_first_five() {
     };
     let mut pool = mixed.clone();
     insert(&mut pool, hits(), "rend", 7, (1, 2), 2);
-    let pp = page_size(&pool, 7);
     assert_eq!(pool.len(), 7);
-    assert_eq!(pool[..pp].iter().filter(|c| is_completion(c)).count(), 1);
-    assert_eq!(pool[pp].text, "Rendering");
+    assert_eq!(pool.iter().filter(|c| is_completion(c)).count(), 2);
+    assert_eq!(pool[6].text, "Rendering");
     let kept = pool.iter().filter(|c| !is_completion(c)).map(|c| &c.text);
     assert!(kept.eq(mixed.iter().map(|c| &c.text)));
 
@@ -113,7 +112,7 @@ fn fallback_keeps_mixed_terms_and_exposes_words_beyond_the_first_five() {
     assert_eq!(existing[0].text, "Renderer");
     assert!(is_completion(&existing[0]));
     assert_eq!(existing[1].text, "Render测试");
-    assert_eq!(page_size(&existing, 7), 2);
+    assert_eq!(existing[2].text, "Rendering");
 }
 
 #[test]
@@ -127,8 +126,8 @@ fn exact_english_chinese_and_short_pages_keep_order_and_all_words() {
             let base = pool.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
             let words = rank(hits.clone(), 5, &HashMap::new(), &HashMap::new());
             insert(&mut pool, words, "print", size, (1, 2), 2);
-            let pp = page_size(&pool, size);
-            assert!((1..=size).contains(&pp));
+            // 没有更多原候选时填满空位，不能缩短每页或丢弃后面的词。
+            let pp = size.min(base.len() + 1);
             assert!(pool[..pp].iter().filter(|c| is_completion(c)).count() <= 1);
             assert_eq!(pool[0].text, "甲");
             assert_eq!(pool[1].text, "print");
@@ -215,7 +214,7 @@ fn known_unique_word_precedes_fragments_even_after_one_selection() {
 }
 
 #[test]
-fn partial_input_does_not_make_cold_or_ambiguous_words_unique() {
+fn only_fragments_allow_several_unseen_words_but_three_keys_stay_restricted() {
     let check = |input: &str, hits, history: &HashMap<String, f64>| {
         let mut list = chinese();
         for c in &mut list {
@@ -224,13 +223,52 @@ fn partial_input_does_not_make_cold_or_ambiguous_words_unique() {
         }
         let words = rank(hits, input.len(), history, &HashMap::new());
         insert(&mut list, words, input, 7, (1, 2), 2);
-        assert!(list.iter().position(is_completion).unwrap() > 0);
+        list.iter().take_while(|c| is_completion(c)).count()
     };
-    check("prin", vec![word("Printer")], &HashMap::new());
+    let cold = HashMap::new();
+    assert_eq!(check("prin", vec![word("Printer")], &cold), 1);
+    let hits = vec![word("Printer"), word("Printed")];
+    assert_eq!(check("prin", hits.clone(), &cold), 2);
     let history = HashMap::from([("Printer".to_owned(), 3.0)]);
-    for input in ["pri", "prin"] {
-        check(input, vec![word("Printer"), word("Printed")], &history);
+    assert_eq!(check("pri", hits.clone(), &history), 0);
+    assert_eq!(check("prin", hits, &history), 2);
+}
+
+#[test]
+fn page_shares_follow_consumed_keys_and_preserve_whole_words_and_fragments() {
+    let hits: Vec<_> = (b'a'..=b'n')
+        .map(|ch| word(&format!("print{}", ch as char)))
+        .collect();
+    for (used, expected) in [(1, 6), (2, 5), (3, 4), (4, 3), (5, 1), (0, 1)] {
+        let mut pool = chinese();
+        for c in &mut pool {
+            c.consumed_length = used;
+        }
+        pool.insert(0, word("print"));
+        let words = rank(hits.clone(), 5, &HashMap::new(), &HashMap::new());
+        insert(&mut pool, words, "print", 7, (1, 2), 2);
+        assert_eq!(pool[0].text, "print");
+        assert_eq!(pool.iter().position(|c| c.text == "甲"), Some(expected));
+        let out = pool.iter().filter(|c| is_completion(c)).map(|c| &c.text);
+        assert!(out.eq(hits.iter().map(|c| &c.text)));
+        let base = pool.iter().skip(1).filter(|c| !is_completion(c));
+        assert!(base.map(|c| &c.text).eq(chinese().iter().map(|c| &c.text)));
     }
+}
+
+#[test]
+fn spelling_boundary_surfaces_unranked_names_without_overriding_history() {
+    let mut common = word("Readers");
+    common.weight = 600;
+    let hits = vec![common, word("ReadList"), word("ReadLater")];
+    let cold = rank(hits.clone(), 4, &HashMap::new(), &HashMap::new());
+    assert_eq!(cold[0].cand.text, "ReadList");
+    let ordinary = vec![hits[0].clone(), word("Readings")];
+    let ordinary = rank(ordinary, 4, &HashMap::new(), &HashMap::new());
+    assert_eq!(ordinary[0].cand.text, "Readers");
+    let usage = HashMap::from([("Readers".to_owned(), 1.0)]);
+    let learned = rank(hits, 4, &usage, &HashMap::new());
+    assert_eq!(learned[0].cand.text, "Readers");
 }
 
 #[test]
