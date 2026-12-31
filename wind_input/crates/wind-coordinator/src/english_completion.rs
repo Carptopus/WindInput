@@ -2,7 +2,7 @@
 use crate::coordinator::{Coordinator, State, now_unix_secs};
 use crate::handle_candidate::pinyin_head_word_outranks_english;
 use std::collections::{HashMap, HashSet};
-use wind_candidate::{Candidate, CandidateSource, is_pinyin_exact_tier};
+use wind_candidate::{Candidate, CandidateSource, effective_consumed, is_pinyin_exact_tier};
 use wind_engine::english_merge::{max_count_or_default, min_length_or_default};
 use wind_engine::freq_rerank::visible_choice_points;
 use wind_engine::manager::{ENGLISH_SCHEMA, PINYIN_DATA_SCHEMA, PromotePrefix};
@@ -39,6 +39,7 @@ struct Word {
     votes: u32,
     history: f64,
     preferred: bool,
+    prefer_over_segments: bool,
 }
 
 impl Word {
@@ -158,6 +159,8 @@ fn rank(
 ) -> Vec<Word> {
     let best = choices.values().copied().max().unwrap_or(0);
     let sole_leader = best > 0 && choices.values().filter(|&&n| n == best).count() == 1;
+    // 三键门槛会隐藏陌生词，展示时只剩一项不代表此前缀唯一。
+    let unique = hits.len() == 1;
     let mut words = Vec::new();
     for mut cand in hits {
         let usage = history.get(cand.freq_text()).copied().unwrap_or(0.0);
@@ -166,6 +169,7 @@ fn rank(
             continue;
         }
         let points = choices.get(cand.freq_text()).copied().unwrap_or(0);
+        let leads = sole_leader && points == best;
         let votes = if usage > 0.0 {
             visible_choice_points(points, best)
         } else {
@@ -178,7 +182,8 @@ fn rank(
             cand,
             votes,
             history: usage,
-            preferred: sole_leader && points == best && votes >= 2,
+            preferred: leads && votes >= 2,
+            prefer_over_segments: unique && usage > 0.0 && (best == 0 || leads),
         });
     }
     words.sort_by(|a, b| {
@@ -219,7 +224,7 @@ fn insert(
     let mut slot = if fallback_first {
         0
     } else if first.votes > 0 {
-        // 英文整词的全局热度不能抢中文首选。只有在这一串按键下主动改选才能逐步突破默认位置。
+        // 越过能用完整串的首选仍须同码主动改选。
         positions
             .0
             .saturating_sub(1)
@@ -246,6 +251,20 @@ fn insert(
             .max(after_exact)
             .max(positions.1.saturating_sub(1))
     };
+    if first.prefer_over_segments {
+        // 只越过选完还留余码的尾段，不打乱原列表。与已学会的补全共用单词位次下限。
+        // 选段以实际消费键数为准，不能从拼音长度、字数或 is_partial 推断。
+        let after_whole = list
+            .iter()
+            .rposition(|c| {
+                c.is_phrase
+                    || c.is_command
+                    || c.is_group
+                    || effective_consumed(c, input.len()) >= input.len()
+            })
+            .map_or(0, |i| i + 1);
+        slot = slot.min(after_whole.max(positions.0.saturating_sub(1)));
+    }
     if exact_count >= max_english {
         slot = slot.max(page);
     }

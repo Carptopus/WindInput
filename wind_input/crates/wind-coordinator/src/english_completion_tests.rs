@@ -136,7 +136,7 @@ fn exact_english_chinese_and_short_pages_keep_order_and_all_words() {
 }
 
 #[test]
-fn global_frequency_never_takes_first_and_local_choice_can_be_reversed() {
+fn global_frequency_cannot_displace_full_input_and_local_choice_can_be_reversed() {
     let usage = HashMap::from([("Printer".to_owned(), 999.0)]);
     let top = |english, other, position, phrase| {
         let choices = HashMap::from([("Printer".to_owned(), english), ("甲".to_owned(), other)]);
@@ -154,6 +154,72 @@ fn global_frequency_never_takes_first_and_local_choice_can_be_reversed() {
     assert!(top(2, 6, 1, false) > 1);
     assert_eq!(top(3, 0, 2, false), 1);
     assert_eq!(top(3, 0, 1, true), 1);
+}
+
+#[test]
+fn known_unique_word_precedes_fragments_even_after_one_selection() {
+    let mut fragments = chinese();
+    for c in &mut fragments {
+        c.consumed_length = 2;
+    }
+    // 整句也可能只消费部分按键，不保证标了 is_partial。
+    fragments[0].is_sentence = true;
+    let mut segment = word("pr");
+    segment.consumed_length = 2;
+    segment.is_partial = true;
+    fragments.insert(1, segment);
+    let history = HashMap::from([("Printer".to_owned(), 1.0)]);
+    let position = |pool: &[Candidate], points, other, floor| {
+        let choices = HashMap::from([("Printer".to_owned(), points), ("甲".to_owned(), other)]);
+        let words = rank(vec![word("Printer")], 4, &history, &choices);
+        let mut list = pool.to_vec();
+        insert(&mut list, words, "prin", 7, (floor, 2), 2);
+        let pos = list.iter().position(is_completion).unwrap();
+        assert_eq!(list.remove(pos).consumed_length, 4);
+        assert!(list.iter().map(|c| &c.text).eq(pool.iter().map(|c| &c.text)));
+        pos
+    };
+    for votes in 0..=2 {
+        assert_eq!(position(&fragments, votes, 0, 1), 0);
+    }
+    assert_eq!(position(&fragments, 0, 0, 2), 1);
+    assert!(position(&fragments, 0, 2, 1) > 0);
+    assert!(position(&fragments, 1, 1, 1) > 0);
+    for consumed in [0, 4] {
+        let mut pool = fragments.clone();
+        pool[0].consumed_length = consumed;
+        assert_eq!(position(&pool, 0, 0, 1), 1);
+    }
+    for protected in [word("prin"), word("Print设置")] {
+        let mut pool = fragments.clone();
+        pool.insert(0, protected);
+        assert_eq!(position(&pool, 0, 0, 1), 1);
+    }
+    let mut with_full = fragments.clone();
+    with_full[1].consumed_length = 4;
+    with_full[1].is_partial = false;
+    assert_eq!(position(&with_full, 0, 0, 1), 2);
+    fragments[0].is_phrase = true;
+    assert_eq!(position(&fragments, 0, 0, 1), 1);
+}
+
+#[test]
+fn partial_input_does_not_make_cold_or_ambiguous_words_unique() {
+    let check = |input: &str, hits, history: &HashMap<String, f64>| {
+        let mut list = chinese();
+        for c in &mut list {
+            c.consumed_length = 2;
+            c.is_partial = true;
+        }
+        let words = rank(hits, input.len(), history, &HashMap::new());
+        insert(&mut list, words, input, 7, (1, 2), 2);
+        assert!(list.iter().position(is_completion).unwrap() > 0);
+    };
+    check("prin", vec![word("Printer")], &HashMap::new());
+    let history = HashMap::from([("Printer".to_owned(), 3.0)]);
+    for input in ["pri", "prin"] {
+        check(input, vec![word("Printer"), word("Printed")], &history);
+    }
 }
 
 #[test]
