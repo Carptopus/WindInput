@@ -208,9 +208,8 @@ fn insert(
     };
     // 仅接管本轮确实能补出的词，保留原回退中的其他候选。原来首位就是英文
     // 补全时，不能因为抽出重排而把它让给后面的词组。
-    let replacing = |c: &Candidate| {
-        literal_word(c, input) && words.iter().any(|w| w.cand.text == c.text)
-    };
+    let replacing =
+        |c: &Candidate| literal_word(c, input) && words.iter().any(|w| w.cand.text == c.text);
     let fallback_first = list.first().is_some_and(replacing);
     list.retain(|c| !replacing(c));
     let pinned = list
