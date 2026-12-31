@@ -639,12 +639,19 @@ hen / hence / henceforth / Henderson / Hendrix，混输 `github` 曾混进 8 条
 `wi` / `vi` / `hi` 仍是两道闸门叠出的空码；不放到 1 是因为单字母补全没有信息量，且 1 码在拼音下
 通常有简拼候选。
 
-**按长度补全**是这条收窄的唯一例外（码表 / 拼音 `complete_min_length`、混输
+**按长度补全**是引擎级例外（码表 / 拼音 `complete_min_length`、混输
 `english_complete_min_length`，默认 0 = 不补）：中文侧有候选时，输入达到该码数就补前缀词
 （五笔设 4 则 `gith` 出 github），完整单词优先，合计不超 `max_count` / `english_max_count`
 （默认 2）。拼音另叠一条判据：整串任何切法都切不成完整全拼音节才补
 （`english_merge::prefix_complete_applies`，标准音节表 DP）；双拼下不生效（`english_merge_cfg_for`
 把码长折成 0）。
+
+**Fork 双拼英文单词补全**单独在协调器完成。主双拼开启英文混入且有中文候选时，
+三键从已使用单词中筛，四键起查所有已启用英文词典的字面前缀。下限仍尊重混入的
+`min_length`。按词典权重、完成比例和个人历史排英文，补全数量及剩余长度影响默认位置。
+主候选调频结束后再插入，保留精确词与中文之间原顺序，首屏至多一条补全，其余可翻页。
+只有主动选过该前缀的词才可按同码偏好前移；整词频次只影响英文内部排序。
+完整拼写记词频，实际击键记偏好。空中文列表沿用原有英文回退，混输分段只认完整英文。
 
 ⚠️ **上屏否决的判据不跟着收窄**：`english_merge::has_any`（码表三条通路与混输
 `auto_commit_block_on_english` 共用）仍按前缀判，门槛取 `Effective::veto_min_length`

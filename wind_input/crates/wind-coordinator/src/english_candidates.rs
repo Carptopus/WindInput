@@ -15,6 +15,9 @@ use crate::key_convert::en_case_variants;
 use wind_candidate::{Candidate, CandidateSource};
 use wind_config::config::RawCandidateMode;
 
+#[path = "english_completion.rs"]
+pub(crate) mod completion;
+
 /// 词组分词生效时，[`RawCandidateMode::Always`] 降级成 [`RawCandidateMode::InDict`]。
 ///
 /// 含分词符的串是查询语法而非内容，打 `ip'pro` 得到字面 `ip'pro` 并恒占首位不是任何人想要的；

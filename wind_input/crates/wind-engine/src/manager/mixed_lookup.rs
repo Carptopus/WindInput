@@ -19,6 +19,26 @@ impl EngineManager {
             })
     }
 
+    /// 单词补全只给主候选列表。不能送进分段器，否则未输入的字母也会成为混输边界。
+    pub fn english_word_completions(&self, input: &str) -> Vec<Candidate> {
+        let Some(english) = self.shared_english_engine() else {
+            return Vec::new();
+        };
+        let query = input.to_ascii_lowercase();
+        if !english.has_longer_code(&query) {
+            return Vec::new();
+        }
+        // 按前缀走已启用词典的索引。首页名额不能作为查询上限，否则个人常用词可能被提前截掉。
+        self.convert_unblocked(
+            english.as_ref(),
+            super::ENGLISH_SCHEMA,
+            &query,
+            crate::engine::CANDIDATE_LIMIT_CAP,
+        )
+        .unwrap_or_default()
+        .candidates
+    }
+
     /// A complete existing English segment; completion is deliberately not accepted here.
     pub fn mixed_english_segment(&self, code: &str) -> Option<Candidate> {
         if !self.mixed_input_enabled() || code.is_empty() || !code.is_ascii() {
