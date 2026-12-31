@@ -124,6 +124,25 @@ fn global_frequency_never_takes_first_and_local_choice_can_be_reversed() {
 }
 
 #[test]
+fn completing_more_letters_or_narrowing_the_pool_improves_the_default_slot() {
+    let position = |prefix: &str, options: &[&str]| {
+        let mut pool = chinese();
+        let words = rank(
+            options.iter().map(|text| word(text)).collect(),
+            prefix.len(),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        insert(&mut pool, words, prefix, 7, (1, 2), 2);
+        pool.iter().position(is_completion).unwrap()
+    };
+    let ambiguous = position("prin", &["Printed", "Printer", "Printing", "Printout"]);
+    let unique = position("prin", &["Printer"]);
+    let last = position("printe", &["Printer"]);
+    assert!(ambiguous > unique && unique > last && last > 0);
+}
+
+#[test]
 fn reliable_chinese_leads_and_full_english_quota_defers_to_next_page() {
     let mut pool = chinese();
     for c in &mut pool[..4] {
