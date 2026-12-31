@@ -57,6 +57,59 @@ fn three_keys_require_history_four_keys_allow_unseen_and_preserve_spelling() {
 }
 
 #[test]
+fn same_prefix_choice_beats_more_popular_spelling_without_leaking_to_other_codes() {
+    let mut common = word("Rendered");
+    common.weight = 10_000;
+    let hits = vec![common, word("Renderer"), word("Rendering")];
+    let usage = HashMap::from([("Renderer".into(), 9.0), ("Rendering".into(), 1.0)]);
+    let choice = HashMap::from([("Rendering".into(), 2)]);
+    let learned = rank(hits.clone(), 4, &usage, &choice);
+    assert_eq!(learned[0].cand.text, "Rendering");
+    assert!(learned[0].preferred);
+    let other = rank(hits.clone(), 5, &usage, &HashMap::new());
+    assert_eq!(other[0].cand.text, "Renderer");
+    assert!(!other[0].preferred);
+    // 清空历史后，孤立偏好不应让三键补全重现，也不能抢四键首位。
+    assert!(rank(hits.clone(), 3, &HashMap::new(), &choice).is_empty());
+    let cleared = rank(hits, 4, &HashMap::new(), &choice);
+    assert!(cleared.iter().all(|w| !w.preferred && w.votes == 0));
+    assert_eq!(cleared[0].cand.text, "Rendered");
+}
+
+#[test]
+fn fallback_keeps_mixed_terms_and_exposes_words_beyond_the_first_five() {
+    let mixed: Vec<_> = ["测试", "展示", "设置", "配置", "速度"]
+        .into_iter()
+        .map(|suffix| word(&format!("Render{suffix}")))
+        .collect();
+    let choices = HashMap::new();
+    let hits = || {
+        rank(
+            vec![word("Renderer"), word("Rendering")],
+            4,
+            &HashMap::new(),
+            &choices,
+        )
+    };
+    let mut pool = mixed.clone();
+    insert(&mut pool, hits(), "rend", 7, (1, 2), 2);
+    let pp = page_size(&pool, 7);
+    assert_eq!(pool.len(), 7);
+    assert_eq!(pool[..pp].iter().filter(|c| is_completion(c)).count(), 1);
+    assert_eq!(pool[pp].text, "Rendering");
+    let kept = pool.iter().filter(|c| !is_completion(c)).map(|c| &c.text);
+    assert!(kept.eq(mixed.iter().map(|c| &c.text)));
+
+    let mut existing = vec![word("Renderer"), word("Render测试"), word("Rendering")];
+    insert(&mut existing, hits(), "rend", 7, (1, 2), 2);
+    assert_eq!(existing.len(), 3);
+    assert_eq!(existing[0].text, "Renderer");
+    assert!(is_completion(&existing[0]));
+    assert_eq!(existing[1].text, "Render测试");
+    assert_eq!(page_size(&existing, 7), 2);
+}
+
+#[test]
 fn exact_english_chinese_and_short_pages_keep_order_and_all_words() {
     let hits = vec![word("Printed"), word("Printer"), word("Printing")];
     for size in [1, 2, 3, 5, 7, 10] {
@@ -101,6 +154,25 @@ fn global_frequency_never_takes_first_and_local_choice_can_be_reversed() {
     assert!(top(2, 6, 1, false) > 1);
     assert_eq!(top(3, 0, 2, false), 1);
     assert_eq!(top(3, 0, 1, true), 1);
+}
+
+#[test]
+fn completing_more_letters_or_narrowing_the_pool_improves_the_default_slot() {
+    let position = |prefix: &str, options: &[&str]| {
+        let mut pool = chinese();
+        let words = rank(
+            options.iter().map(|text| word(text)).collect(),
+            prefix.len(),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        insert(&mut pool, words, prefix, 7, (1, 2), 2);
+        pool.iter().position(is_completion).unwrap()
+    };
+    let ambiguous = position("prin", &["Printed", "Printer", "Printing", "Printout"]);
+    let unique = position("prin", &["Printer"]);
+    let last = position("printe", &["Printer"]);
+    assert!(ambiguous > unique && unique > last && last > 0);
 }
 
 #[test]
