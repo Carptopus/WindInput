@@ -27,6 +27,12 @@
 
 ---
 
+## 2026-12-31 · 有使用历史的唯一英文补全优先于分段候选（Fork candidate）
+
+- 26 键双拼开启英文混入，已有使用记录且没有冲突的同码偏好时，唯一英文补全可以越过尾部的分段候选。例如输入 `prin` 仅能补成 `Printer` 且其余候选只匹配前两键，原先还要给它们留三位，现在可按单词位次排第一。
+- 完整中文、全拼写单词、混合整词和快捷短语仍按原规则竞争。没有新增配置或学习数据，单独回退需撤销本次改动。
+- 回归见 `english_candidates::completion::tests` 的 `known_unique_word_precedes_fragments_even_after_one_selection` 和 `partial_input_does_not_make_cold_or_ambiguous_words_unique`。
+
 ## 2026-12-31 · 双拼英文单词补全（Fork candidate）
 
 - 主双拼有中文候选时也可查找未拼完的英文单词。三键须有历史，四键覆盖陌生词。
