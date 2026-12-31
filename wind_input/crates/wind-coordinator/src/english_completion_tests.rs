@@ -23,7 +23,14 @@ fn chinese() -> Vec<Candidate> {
 #[test]
 fn only_literal_longer_words_are_new_completions() {
     assert!(literal_word(&word("Renderer"), "rend"));
-    for text in ["rend", "red", "render图", "render tool", "render2", "reprint"] {
+    for text in [
+        "rend",
+        "red",
+        "render图",
+        "render tool",
+        "render2",
+        "reprint",
+    ] {
         assert!(!literal_word(&word(text), "rend"));
     }
     let mut alias = word("Other");
@@ -176,7 +183,11 @@ fn known_unique_word_precedes_fragments_even_after_one_selection() {
         insert(&mut list, words, "prin", 7, (floor, 2), 2);
         let pos = list.iter().position(is_completion).unwrap();
         assert_eq!(list.remove(pos).consumed_length, 4);
-        assert!(list.iter().map(|c| &c.text).eq(pool.iter().map(|c| &c.text)));
+        assert!(
+            list.iter()
+                .map(|c| &c.text)
+                .eq(pool.iter().map(|c| &c.text))
+        );
         pos
     };
     for votes in 0..=2 {
