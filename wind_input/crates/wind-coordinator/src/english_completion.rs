@@ -11,17 +11,6 @@ pub(crate) fn is_completion(c: &Candidate) -> bool {
     c.source == CandidateSource::English && c.is_prefix && !c.is_partial && !c.is_phrase
 }
 
-// 固定页长的列表不能在中间留空。原候选不足一页时，把第二条补全作为下一页的起点。
-// 不截断候选，也不造占位项。显示、翻页、数字选词都从 page_size 取同一页长。
-pub(crate) fn page_size(list: &[Candidate], configured: usize) -> usize {
-    list.iter()
-        .take(configured)
-        .enumerate()
-        .filter(|(_, c)| is_completion(c))
-        .nth(1)
-        .map_or(configured, |(i, _)| i)
-}
-
 fn literal_word(c: &Candidate, input: &str) -> bool {
     c.source == CandidateSource::English
         && !c.is_partial
@@ -37,17 +26,26 @@ fn literal_word(c: &Candidate, input: &str) -> bool {
 struct Word {
     cand: Candidate,
     votes: u32,
-    history: f64,
+    used: bool,
+    score: f64,
     preferred: bool,
     prefer_over_segments: bool,
 }
 
-impl Word {
-    fn score(&self, typed: usize) -> f64 {
-        // 量纲仅限英文内部。按完成比例折减词典分，保留低权重或零权重的用户词。
-        let coverage = typed as f64 / self.cand.code.len() as f64;
-        coverage * (1.0 + f64::from(self.cand.weight.max(0)).ln_1p()) + self.history
-    }
+// 名次表未收录的技术词也有拼写证据。按词典原文识别驼峰词的分界，
+// 在分界处计入已拼完的词段，仍用整词完成比例区分剩余长度。无需按 Shift。
+fn spelling_score(c: &Candidate, typed: usize) -> f64 {
+    let weight = f64::from(c.weight.max(0));
+    let frequency = weight / (weight + f64::from(wind_dict::freq_rank::RANK_WEIGHT_MAX));
+    let text = c.text.as_bytes();
+    let completion = typed as f64 / c.code.len() as f64;
+    let boundary = text[typed - 1].is_ascii_lowercase() && text[typed].is_ascii_uppercase();
+    let spelling = if boundary {
+        1.0 + completion / 2.0
+    } else {
+        completion
+    };
+    spelling + frequency
 }
 
 impl Coordinator {
@@ -159,7 +157,7 @@ fn rank(
 ) -> Vec<Word> {
     let best = choices.values().copied().max().unwrap_or(0);
     let sole_leader = best > 0 && choices.values().filter(|&&n| n == best).count() == 1;
-    // 三键门槛会隐藏陌生词，展示时只剩一项不代表此前缀唯一。
+    // 三键仍按过滤前的歧义判断，四键起才开放陌生词和多解前移。
     let unique = hits.len() == 1;
     let mut words = Vec::new();
     for mut cand in hits {
@@ -179,18 +177,19 @@ fn rank(
         cand.is_exact_code = false;
         cand.consumed_length = typed;
         words.push(Word {
+            score: spelling_score(&cand, typed) + usage,
             cand,
             votes,
-            history: usage,
+            used: usage > 0.0,
             preferred: leads && votes >= 2,
-            prefer_over_segments: unique && usage > 0.0 && (best == 0 || leads),
+            prefer_over_segments: (typed >= 4 || unique) && (best == 0 || leads),
         });
     }
     words.sort_by(|a, b| {
         b.votes
             .cmp(&a.votes)
-            .then_with(|| (b.history > 0.0).cmp(&(a.history > 0.0)))
-            .then_with(|| b.score(typed).total_cmp(&a.score(typed)))
+            .then_with(|| b.used.cmp(&a.used))
+            .then_with(|| b.score.total_cmp(&a.score))
     });
     words
 }
@@ -214,12 +213,27 @@ fn insert(
     list.retain(|c| !replacing(c));
     let pinned = list
         .iter()
-        .take_while(|c| c.is_phrase || c.is_command)
+        .take_while(|c| c.is_phrase || c.is_command || c.is_group)
         .count();
     let exact = |c: &Candidate| {
-        c.source == CandidateSource::English && !c.is_partial && c.code.eq_ignore_ascii_case(input)
+        c.source == CandidateSource::English
+            && !c.is_partial
+            && c.code.eq_ignore_ascii_case(input)
+            && c.text.eq_ignore_ascii_case(input)
     };
     let exact_count = list.iter().take(page).filter(|c| exact(c)).count();
+    // 完整单词占一个位置，但它本身不能证明有完整中文解。只要有一条整串
+    // 中文、形码或混合词，保持原有混入策略。未标消费长度按整串处理。
+    let whole = |c: &Candidate| {
+        c.is_phrase
+            || c.is_command
+            || c.is_group
+            || c.is_direct_aux
+            || effective_consumed(c, input.len()) >= input.len()
+    };
+    let expand = input.len() >= 4
+        && first.prefer_over_segments
+        && !list.iter().any(|c| !exact(c) && whole(c));
     let mut slot = if fallback_first {
         0
     } else if first.votes > 0 {
@@ -250,33 +264,49 @@ fn insert(
             .max(after_exact)
             .max(positions.1.saturating_sub(1))
     };
-    if first.prefer_over_segments {
+    if expand || (first.prefer_over_segments && first.used && words.len() == 1) {
         // 只越过选完还留余码的尾段，不打乱原列表。与已学会的补全共用单词位次下限。
         // 选段以实际消费键数为准，不能从拼音长度、字数或 is_partial 推断。
-        let after_whole = list
-            .iter()
-            .rposition(|c| {
-                c.is_phrase
-                    || c.is_command
-                    || c.is_group
-                    || effective_consumed(c, input.len()) >= input.len()
-            })
-            .map_or(0, |i| i + 1);
+        let after_whole = list.iter().rposition(whole).map_or(0, |i| i + 1);
         slot = slot.min(after_whole.max(positions.0.saturating_sub(1)));
     }
-    if exact_count >= max_english {
+    if !expand && exact_count >= max_english {
         slot = slot.max(page);
     }
     slot = slot.max(pinned).min(list.len());
+    // 余码占比越高，留给英文查词的位置越多。至少留一个分段入口；
+    // 没有分段候选时可填满整页。完整英文优先占用首页名额。
+    let quota = if expand {
+        let consumed = list
+            .iter()
+            .filter(|c| !exact(c))
+            .map(|c| effective_consumed(c, input.len()))
+            .max()
+            .unwrap_or(0);
+        let reserve = (page.saturating_sub(max_english) * consumed / input.len())
+            .max(usize::from(consumed > 0));
+        page.saturating_sub(reserve).max(1)
+    } else {
+        max_english
+    };
+    let count = if expand {
+        quota
+            .saturating_sub(exact_count)
+            .min(page.saturating_sub(slot))
+            .max(1)
+    } else {
+        1
+    };
     let mut it = words.into_iter().map(|w| w.cand);
-    list.insert(slot, it.next().unwrap());
+    let take = count.min(it.len());
+    list.splice(slot..slot, it.by_ref().take(take));
     // 续页靠前给查词入口，其余原候选按原序穿插，避免热门前缀把中文整页隔开。
-    let start = page.max(slot + 1).min(list.len());
+    let start = page.max(slot + take).min(list.len());
     if it.len() == 0 {
         return;
     }
     let mut tail = list.split_off(start).into_iter();
-    let quota = max_english.min(page.saturating_sub(1).max(1));
+    let quota = quota.min(page.saturating_sub(1).max(1));
     while it.len() > 0 && tail.len() > 0 {
         list.extend(it.by_ref().take(quota));
         list.extend(tail.by_ref().take(page.saturating_sub(quota).max(1)));

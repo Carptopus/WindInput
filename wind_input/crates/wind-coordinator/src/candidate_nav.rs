@@ -37,8 +37,7 @@ impl Coordinator {
         {
             return gp;
         }
-        let configured = self.per_page(state.active);
-        crate::english_candidates::completion::page_size(&state.candidates, configured)
+        self.per_page(state.active)
     }
 
     /// 总页数（至少 1）
