@@ -222,6 +222,7 @@ fn insert(
             && c.text.eq_ignore_ascii_case(input)
     };
     let exact_count = list.iter().take(page).filter(|c| exact(c)).count();
+    let after_exact = list.iter().rposition(exact).map_or(0, |i| i + 1);
     // 完整单词占一个位置，但它本身不能证明有完整中文解。只要有一条整串
     // 中文、形码或混合词，保持原有混入策略。未标消费长度按整串处理。
     let whole = |c: &Candidate| {
@@ -231,9 +232,8 @@ fn insert(
             || c.is_direct_aux
             || effective_consumed(c, input.len()) >= input.len()
     };
-    let expand = input.len() >= 4
-        && first.prefer_over_segments
-        && !list.iter().any(|c| !exact(c) && whole(c));
+    // 按输入覆盖分配名额。选过完整单词只影响谁排第一，不应挤走其他补全。
+    let expand = input.len() >= 4 && !list.iter().any(|c| !exact(c) && whole(c));
     let mut slot = if fallback_first {
         0
     } else if first.votes > 0 {
@@ -253,7 +253,6 @@ fn insert(
                         && pinyin_head_word_outranks_english(c))
             })
             .count();
-        let after_exact = list.iter().rposition(exact).map_or(0, |i| i + 1);
         let remaining = first.cand.code.len() - input.len();
         // 匹配越多、未输入部分越长，越靠近页尾。整词和中文首选先展示。
         let ambiguity = words.len().ilog2() as usize;
@@ -268,7 +267,11 @@ fn insert(
         // 只越过选完还留余码的尾段，不打乱原列表。与已学会的补全共用单词位次下限。
         // 选段以实际消费键数为准，不能从拼音长度、字数或 is_partial 推断。
         let after_whole = list.iter().rposition(whole).map_or(0, |i| i + 1);
-        slot = slot.min(after_whole.max(positions.0.saturating_sub(1)));
+        let floor = positions
+            .0
+            .saturating_sub(1)
+            .max(usize::from(!first.prefer_over_segments));
+        slot = slot.min(after_whole.max(floor));
     }
     if !expand && exact_count >= max_english {
         slot = slot.max(page);
@@ -299,7 +302,10 @@ fn insert(
     };
     let mut it = words.into_iter().map(|w| w.cand);
     let take = count.min(it.len());
-    list.splice(slot..slot, it.by_ref().take(take));
+    // 只有明确胜出的那个补全可以越过完整单词，余下补全不继承它的偏好。
+    list.insert(slot, it.next().unwrap());
+    let rest = (slot + 1).max(after_exact + 1);
+    list.splice(rest..rest, it.by_ref().take(take - 1));
     // 续页靠前给查词入口，其余原候选按原序穿插，避免热门前缀把中文整页隔开。
     let start = page.max(slot + take).min(list.len());
     if it.len() == 0 {

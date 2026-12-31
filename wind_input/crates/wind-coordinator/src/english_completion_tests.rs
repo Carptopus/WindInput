@@ -257,6 +257,26 @@ fn page_shares_follow_consumed_keys_and_preserve_whole_words_and_fragments() {
 }
 
 #[test]
+fn choosing_the_exact_word_keeps_alternatives_and_only_the_winner_can_pass_it() {
+    for (chosen, head) in [("print", "print"), ("Printing", "Printing")] {
+        let mut pool = chinese();
+        for c in &mut pool {
+            c.consumed_length = 2;
+        }
+        pool.insert(0, word("print"));
+        let hits = vec![word("Printer"), word("Printing"), word("Printed")];
+        let history = HashMap::from([(chosen.to_owned(), 1.0)]);
+        let choices = HashMap::from([(chosen.to_owned(), 2)]);
+        let words = rank(hits, 5, &history, &choices);
+        insert(&mut pool, words, "print", 7, (1, 2), 2);
+        assert_eq!(pool[0].text, head);
+        assert_eq!(pool.iter().position(|c| c.text == "甲"), Some(4));
+        let original = pool.iter().position(|c| c.text == "print");
+        assert_eq!(original, Some(usize::from(head != "print")));
+    }
+}
+
+#[test]
 fn spelling_boundary_surfaces_unranked_names_without_overriding_history() {
     let mut common = word("Readers");
     common.weight = 600;
