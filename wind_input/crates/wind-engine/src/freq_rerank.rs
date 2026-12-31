@@ -320,6 +320,12 @@ pub fn rerank_positional<A, L>(
     );
 }
 
+/// 相同击键下只保留领先窗口内的相对分。英文补全和整词共用窗口。
+pub fn visible_choice_points(points: u32, best: u32) -> u32 {
+    use wind_store::freq::CHOICE_WINDOW;
+    points.min(CHOICE_WINDOW.saturating_sub(best.saturating_sub(points)))
+}
+
 /// 只有完整解释本次输入的候选才能建立按键偏好。
 pub fn choice_eligible(c: &Candidate, input: &str) -> bool {
     use wind_candidate::CandidateSource::{English, Pinyin};
@@ -387,7 +393,7 @@ pub fn rerank_composed(
                 let gain = history / (2.0 + history + 2.5 / n.max(1.0));
                 base + (1.0 - base) * gain * 0.5_f64.powi(i32::from(c.completion_extra_syllables))
             };
-            let visible = points.min(CHOICE_WINDOW.saturating_sub(best - points));
+            let visible = visible_choice_points(points, best);
             let mut score = prior + 1.6 * f64::from(visible) / f64::from(CHOICE_WINDOW);
             if c.source == wind_candidate::CandidateSource::English && english_floor.min(pos) > 0 {
                 // 上限取受保护的最后一位的基础分，同分按原序。

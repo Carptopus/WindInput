@@ -1,0 +1,120 @@
+use super::*;
+
+fn word(text: &str) -> Candidate {
+    Candidate {
+        text: text.to_owned(),
+        code: text.to_ascii_lowercase(),
+        source: CandidateSource::English,
+        ..Default::default()
+    }
+}
+
+fn chinese() -> Vec<Candidate> {
+    "甲乙丙丁戊己庚辛壬癸"
+        .chars()
+        .map(|ch| Candidate {
+            text: ch.to_string(),
+            source: CandidateSource::Pinyin,
+            ..Default::default()
+        })
+        .collect()
+}
+
+#[test]
+fn only_literal_longer_words_are_new_completions() {
+    assert!(literal_word(&word("Renderer"), "rend"));
+    for text in ["rend", "red", "render图", "render tool", "render2", "reprint"] {
+        assert!(!literal_word(&word(text), "rend"));
+    }
+    let mut alias = word("Other");
+    alias.code = "renderer".to_owned();
+    assert!(!literal_word(&alias, "rend"));
+    let mut partial = word("Renderer");
+    partial.is_partial = true;
+    assert!(!literal_word(&partial, "rend"));
+}
+
+#[test]
+fn three_keys_require_history_four_keys_allow_unseen_and_preserve_spelling() {
+    let hits = vec![word("Rendering"), word("Renderer")];
+    let usage = HashMap::from([("Rendering".to_owned(), 1.0)]);
+    let empty = HashMap::new();
+    assert!(rank(hits.clone(), 3, &HashMap::new(), &empty).is_empty());
+    let known = rank(hits.clone(), 3, &usage, &empty);
+    assert_eq!(known.len(), 1);
+    assert_eq!(known[0].cand.text, "Rendering");
+    assert_eq!(known[0].cand.code, "rendering");
+    assert_eq!(known[0].cand.consumed_length, 3);
+    assert!(is_completion(&known[0].cand));
+    assert!(!known[0].cand.is_exact_code);
+    let fresh = rank(hits.clone(), 4, &HashMap::new(), &empty);
+    assert_eq!(fresh.len(), 2);
+    assert_eq!(fresh[0].cand.text, "Renderer");
+    let mut weighted = hits;
+    weighted[0].weight = 100;
+    let popular = rank(weighted, 4, &HashMap::new(), &empty);
+    assert_eq!(popular[0].cand.text, "Rendering");
+}
+
+#[test]
+fn exact_english_chinese_and_short_pages_keep_order_and_all_words() {
+    let hits = vec![word("Printed"), word("Printer"), word("Printing")];
+    for size in [1, 2, 3, 5, 7, 10] {
+        for n in [1, 3, 7, 10] {
+            let mut pool = chinese();
+            pool.truncate(n);
+            pool.insert(1, word("print"));
+            let base = pool.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+            let words = rank(hits.clone(), 5, &HashMap::new(), &HashMap::new());
+            insert(&mut pool, words, "print", size, (1, 2), 2);
+            let pp = page_size(&pool, size);
+            assert!((1..=size).contains(&pp));
+            assert!(pool[..pp].iter().filter(|c| is_completion(c)).count() <= 1);
+            assert_eq!(pool[0].text, "甲");
+            assert_eq!(pool[1].text, "print");
+            assert_eq!(pool.len(), base.len() + hits.len());
+            let kept = pool.iter().filter(|c| !is_completion(c)).map(|c| &c.text);
+            assert!(kept.eq(base.iter()));
+            for hit in &hits {
+                assert_eq!(pool.iter().filter(|c| c.text == hit.text).count(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn global_frequency_never_takes_first_and_local_choice_can_be_reversed() {
+    let usage = HashMap::from([("Printer".to_owned(), 999.0)]);
+    let top = |english, other, position, phrase| {
+        let choices = HashMap::from([("Printer".to_owned(), english), ("甲".to_owned(), other)]);
+        let mut pool = chinese();
+        pool[0].is_phrase = phrase;
+        pool[0].is_exact_code = phrase;
+        let words = rank(vec![word("Printer")], 4, &usage, &choices);
+        insert(&mut pool, words, "prin", 7, (position, 2), 2);
+        pool.iter().position(is_completion).unwrap()
+    };
+    assert!(top(0, 0, 1, false) > 0);
+    assert_eq!(top(1, 0, 1, false), 1);
+    assert_eq!(top(2, 0, 1, false), 0);
+    assert_eq!(top(2, 2, 1, false), 1);
+    assert!(top(2, 6, 1, false) > 1);
+    assert_eq!(top(3, 0, 2, false), 1);
+    assert_eq!(top(3, 0, 1, true), 1);
+}
+
+#[test]
+fn reliable_chinese_leads_and_full_english_quota_defers_to_next_page() {
+    let mut pool = chinese();
+    for c in &mut pool[..4] {
+        c.is_common = true;
+        c.meta.is_user_dict = true;
+    }
+    let fresh = || rank(vec![word("Printed")], 5, &HashMap::new(), &HashMap::new());
+    insert(&mut pool, fresh(), "print", 7, (1, 2), 2);
+    assert_eq!(pool.iter().position(is_completion), Some(4));
+    let mut exact = chinese();
+    exact.insert(1, word("print"));
+    insert(&mut exact, fresh(), "print", 7, (1, 2), 1);
+    assert_eq!(exact.iter().position(is_completion), Some(7));
+}

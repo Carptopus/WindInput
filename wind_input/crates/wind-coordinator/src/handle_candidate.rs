@@ -1881,6 +1881,7 @@ impl Coordinator {
                 &state.input_buffer,
                 english_positions.0,
             );
+            self.add_english_completions(state, &mut candidates, english_positions);
         }
         let shadow_code = Self::shadow_code_of(state).to_string();
         // Shadow 规则：删除过滤 + 置顶/移动重排。取码口与写端 `candidate_op_scope` 同源
@@ -3855,7 +3856,8 @@ impl Coordinator {
                 state.pending_freq_undo.extend(undo);
             } else if explicit
                 && state.committed_segs.is_empty()
-                && wind_engine::freq_rerank::choice_eligible(cand, &state.input_buffer)
+                && (wind_engine::freq_rerank::choice_eligible(cand, &state.input_buffer)
+                    || crate::english_candidates::completion::is_completion(cand))
                 && let Some(entry) = undo.iter().find(|u| u.schema == "pinyin")
             {
                 self.remember_choice(&state.input_buffer, entry);
