@@ -77,6 +77,39 @@ fn same_prefix_choice_beats_more_popular_spelling_without_leaking_to_other_codes
 }
 
 #[test]
+fn fallback_keeps_mixed_terms_and_exposes_words_beyond_the_first_five() {
+    let mixed: Vec<_> = ["测试", "展示", "设置", "配置", "速度"]
+        .into_iter()
+        .map(|suffix| word(&format!("Render{suffix}")))
+        .collect();
+    let choices = HashMap::new();
+    let hits = || {
+        rank(
+            vec![word("Renderer"), word("Rendering")],
+            4,
+            &HashMap::new(),
+            &choices,
+        )
+    };
+    let mut pool = mixed.clone();
+    insert(&mut pool, hits(), "rend", 7, (1, 2), 2);
+    let pp = page_size(&pool, 7);
+    assert_eq!(pool.len(), 7);
+    assert_eq!(pool[..pp].iter().filter(|c| is_completion(c)).count(), 1);
+    assert_eq!(pool[pp].text, "Rendering");
+    let kept = pool.iter().filter(|c| !is_completion(c)).map(|c| &c.text);
+    assert!(kept.eq(mixed.iter().map(|c| &c.text)));
+
+    let mut existing = vec![word("Renderer"), word("Render测试"), word("Rendering")];
+    insert(&mut existing, hits(), "rend", 7, (1, 2), 2);
+    assert_eq!(existing.len(), 3);
+    assert_eq!(existing[0].text, "Renderer");
+    assert!(is_completion(&existing[0]));
+    assert_eq!(existing[1].text, "Render测试");
+    assert_eq!(page_size(&existing, 7), 2);
+}
+
+#[test]
 fn exact_english_chinese_and_short_pages_keep_order_and_all_words() {
     let hits = vec![word("Printed"), word("Printer"), word("Printing")];
     for size in [1, 2, 3, 5, 7, 10] {

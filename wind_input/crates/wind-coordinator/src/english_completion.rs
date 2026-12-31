@@ -4,8 +4,8 @@ use crate::handle_candidate::pinyin_head_word_outranks_english;
 use std::collections::{HashMap, HashSet};
 use wind_candidate::{Candidate, CandidateSource, is_pinyin_exact_tier};
 use wind_engine::english_merge::{max_count_or_default, min_length_or_default};
-use wind_engine::manager::{ENGLISH_SCHEMA, PINYIN_DATA_SCHEMA, PromotePrefix};
 use wind_engine::freq_rerank::visible_choice_points;
+use wind_engine::manager::{ENGLISH_SCHEMA, PINYIN_DATA_SCHEMA, PromotePrefix};
 
 pub(crate) fn is_completion(c: &Candidate) -> bool {
     c.source == CandidateSource::English && c.is_prefix && !c.is_partial && !c.is_phrase
@@ -61,7 +61,6 @@ impl Coordinator {
             || !state.committed_segs.is_empty()
             || !(3..=64).contains(&raw.len())
             || !raw.bytes().all(|b| b.is_ascii_alphabetic())
-            || !list.iter().any(|c| c.source == CandidateSource::Pinyin)
             || !self.engine_mgr.mixed_input_enabled()
             || self.effective_single_char(state)
         {
@@ -77,7 +76,13 @@ impl Coordinator {
         if hits.is_empty() {
             return;
         }
-        let present: HashSet<_> = list.iter().map(|c| c.text.as_str()).collect();
+        // 没有拼音解时，引擎只回退五条，可能全是混合词。仍查完整前缀，已有的
+        // 字面补全也参加同一轮排名。整词、快捷短语和分段入口保留各自的消费语义。
+        let present: HashSet<_> = list
+            .iter()
+            .filter(|c| !literal_word(c, &input))
+            .map(|c| c.text.as_str())
+            .collect();
         hits.retain(|c| literal_word(c, &input) && !present.contains(c.text.as_str()));
         if hits.is_empty() {
             return;
@@ -196,6 +201,13 @@ fn insert(
     let Some(first) = words.first() else {
         return;
     };
+    // 仅接管本轮确实能补出的词，保留原回退中的其他候选。原来首位就是英文
+    // 补全时，不能因为抽出重排而把它让给后面的词组。
+    let replacing = |c: &Candidate| {
+        literal_word(c, input) && words.iter().any(|w| w.cand.text == c.text)
+    };
+    let fallback_first = list.first().is_some_and(replacing);
+    list.retain(|c| !replacing(c));
     let pinned = list
         .iter()
         .take_while(|c| c.is_phrase || c.is_command)
@@ -204,7 +216,9 @@ fn insert(
         c.source == CandidateSource::English && !c.is_partial && c.code.eq_ignore_ascii_case(input)
     };
     let exact_count = list.iter().take(page).filter(|c| exact(c)).count();
-    let mut slot = if first.votes > 0 {
+    let mut slot = if fallback_first {
+        0
+    } else if first.votes > 0 {
         // 英文整词的全局热度不能抢中文首选。只有在这一串按键下主动改选才能逐步突破默认位置。
         positions
             .0
