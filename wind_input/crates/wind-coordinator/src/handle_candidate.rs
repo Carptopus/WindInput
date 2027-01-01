@@ -525,16 +525,17 @@ impl Coordinator {
     /// （`commit_selected`、`take_committed_with_highlight`、`commit_highlight_then_char`、
     /// 标点顶屏两处）；`every_record_selection_call_goes_through_freq_code` 同时扫描两个名字。
     ///
-    /// 英文方案的头部候选（原文 / 大小写变形）按对应词库词记（同 `english_head_dict_word`），
-    /// 否则 `(translation, Translation)` 是读端永远查不中的键；找不到词库词的只记上屏历史。
+    /// 英文原文和大小写变形开造词时按所选写法学习，关造词时仅关联原有词库词。
     /// 调用方传入的 `code` 对头部候选就是小写输入缓冲。输入统计由各出口自己记，不经本函数。
     ///
     /// 返回本次实际写入的词频（供「取消输入」撤销，见 [`Self::undo_unfinished_learning`]）；
     /// 绝大多数调用方不关心，忽略即可。
     pub(crate) fn record_selection_cand(&self, code: &str, cand: &Candidate) -> Vec<FreqUndo> {
-        if self.engine_mgr.active_is_english()
-            && crate::english_candidates::is_english_head_candidate(cand, code)
-        {
+        let english = self.engine_mgr.active_is_english();
+        if english && self.learn_selected_spelling(&self.engine_mgr.active_schema_id(), code, cand) {
+            return Vec::new();
+        }
+        if english && crate::english_candidates::is_english_head_candidate(cand, code) {
             let active = self.engine_mgr.active_schema_id();
             if let Some(word) = self.english_head_dict_word(&active, code, cand) {
                 let freq_code = self.freq_code(code, &word);
@@ -551,7 +552,7 @@ impl Coordinator {
         let mut undo = self.record_selection_cand_in(None, code, cand);
         // 混入别的方案的英文候选，词频另记一份进英文桶（与英文方案、临英同一记频口），
         // 在哪儿选过三处都受益。上面按主方案的记账照旧，主方案读端靠它排序。
-        if cand.source == CandidateSource::English && !self.engine_mgr.active_is_english() {
+        if cand.source == CandidateSource::English && !english {
             undo.extend(self.record_freq_only(
                 Some(ENGLISH_SCHEMA),
                 code,

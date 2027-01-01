@@ -1,94 +1,199 @@
-//! 英文自动造词（`[schema.english.auto_learn]`）。
-//!
-//! 信号：上屏了词库里没有的原文（`Immortalwrt`）。出口：选中原文候选、回车 / 空格上屏原码、
-//! 标点顶屏原文；切中英文时上屏的原文不算（那是放弃组合）。造完它就是词库原文，此后按词库词
-//! 记词频（「非词库原文不记词频」只管还没造成词的那一刻）。
-//!
-//! 范围：英文方案 + 临时英文，一个开关——两者共用 schema id `english` 与同一套用户 / 临时
-//! 词库。快捷输入里的英文不在此列（那里的原文进快捷输入历史）。
-//!
-//! 落点：与码表 / 拼音自动造词同构，先进临时词库（有上限、会淘汰），累计使用
-//! `promote_count` 次（含造词那一次）后晋升。存原形、码取小写，与手工加词同一个取码函数。
+//! 原文学习共用英文临时词库。编码小写，按实际上屏的大小写分别计数。
+//! 中文只认未分段的回车原文。英文方案和临时英文还接受选中的原文、空格和标点顶屏。
+//! 快捷输入、切换输入模式和取消组合不在此列。
 
-use crate::coordinator::{Coordinator, LEARN_ADD_WEIGHT};
-use tracing::debug;
+use crate::coordinator::{Coordinator, LEARN_ADD_WEIGHT, State};
+use tracing::{debug, warn};
+use wind_candidate::{Candidate, CandidateSource, effective_consumed};
+use wind_engine::manager::{ENGLISH_SCHEMA, PINYIN_DATA_SCHEMA};
 
-/// 可造词的长度区间（字符）。下界挡掉单字母；上界与英文方案的最大码长同量级，
-/// 再长多半是误粘进来的整段。
 const MIN_LEN: usize = 2;
 const MAX_LEN: usize = 32;
 
-/// 查「已有没有这个词」时取多少条。精确码排在前（`cmp_exact_first`），同码同文的变体
-/// 只有寥寥几条，取 16 足够覆盖。
-const EXISTS_LOOKUP_LIMIT: usize = 16;
-
-/// 这串能不能造词：纯 ASCII 字母数字（至少一个字母），长度在区间内。
-///
-/// 比手工加词的取码规则（`english_add_word_code`）更窄：带符号的串在英文方案里打不全，
-/// 自动收进来多半是噪声；含 `'` 的是分词查询语法（`p'o`）。数字放行（`x64`、`mp3`）。
+/// 显式英文模式允许带数字的词。撇号是分词语法，不能把查询式收为词条。
 fn learnable(text: &str) -> bool {
-    let n = text.chars().count();
-    (MIN_LEN..=MAX_LEN).contains(&n)
-        && text.chars().all(|c| c.is_ascii_alphanumeric())
-        && text.chars().any(|c| c.is_ascii_alphabetic())
+    (MIN_LEN..=MAX_LEN).contains(&text.len())
+        && text.bytes().all(|c| c.is_ascii_alphanumeric())
+        && text.bytes().any(|c| c.is_ascii_alphabetic())
 }
 
-/// 英文库里已有的同码条目对这次造词意味着什么。
-enum Existing {
-    /// 词库（系统 / 用户）里已有，大小写不论——不造。
-    InDict,
-    /// 临时词库里已有逐字相同的一条——推进它的次数（可能因此晋升）。
-    SameTemp,
-    /// 临时词库里只有大小写不同的一条（`Immortalwrt` vs 打的 `immortalwrt`）——不另造一条，
-    /// 但给那一条（库里存的原形）推一次：临英靠 Shift 进入、首字母恒大写，造出来的是
-    /// `Immortalwrt`；之后在英文方案里打小写回车，若不计数就永远攒不够晋升。
-    TempOtherCase(String),
-    /// 没有——造一条新的。
-    None,
+/// 陌生短串、完整拼音、形码和已有整词容易与中文撞码。仅有残码拼凑句不算整词。
+pub(crate) fn needs_confirmation(code: &str, full_double: bool, candidates: &[Candidate]) -> bool {
+    code.len() <= 3
+        || full_double
+        || wind_engine::pinyin::syllable::is_full_pinyin_code(code, 0)
+        || candidates.iter().any(|c| {
+            c.is_direct_aux
+                || (c.source == CandidateSource::Pinyin
+                    && !c.is_synthesized
+                    && !c.is_partial
+                    && !c.is_prefix
+                    && effective_consumed(c, code.len()) == code.len())
+        })
+}
+
+/// 补全可能按首字母投影大小写，只有打全才确认了整个写法。
+pub(crate) fn projected_spelling(cand: &Candidate) -> bool {
+    cand.source == CandidateSource::English
+        && cand.case_source.is_some()
+        && cand.is_exact_code
+        && cand.code.eq_ignore_ascii_case(&cand.text)
+        && learnable(&cand.text)
 }
 
 impl Coordinator {
-    /// 上屏了一段英文原文：开关开着且它不在词库里，就记进英文临时词库（必要时晋升）。
-    ///
-    /// 调用方只管在「上屏原文」的出口调它，判据（开关、能否造词、是否已在库里）全在这里。
-    ///
-    /// `schema`：英文数据归属——英文方案主路传活跃方案 id（第三方英文类方案落自己的桶），
-    /// 临英传它的英文方案 id（默认 `english`）。
-    pub(crate) fn learn_english_raw(&self, schema: &str, text: &str) {
-        let (enabled, promote_count) = {
-            let en = self.engine_mgr.english_settings();
-            (en.auto_learn.enabled, en.auto_learn.promote_count)
-        };
-        if !enabled || !learnable(text) || self.learning_suspended() {
+    /// 只从主输入路回车调用，在清除前缀和写本次上屏历史之前判断。
+    pub(crate) fn learn_pinyin_english_enter(&self, state: &State) {
+        if state.active.is_some()
+            || !state.committed_text.is_empty()
+            || !state.committed_segs.is_empty()
+            || !learnable(&state.input_buffer)
+            || !state.input_buffer.bytes().all(|b| b.is_ascii_alphabetic())
+            || self.learning_suspended()
+            || self
+                .commit_code_forced
+                .load(std::sync::atomic::Ordering::Relaxed)
+            || !self.engine_mgr.is_pinyin()
+            || self.keypad_active()
+            || self.effective_single_char(state)
+            || !self.is_english_data_schema(ENGLISH_SCHEMA)
+        {
             return;
+        }
+        let settings = self.engine_mgr.pinyin_settings();
+        let merge = &settings.english_merge;
+        if !merge.enable
+            || state.input_buffer.len()
+                < wind_engine::english_merge::min_length_or_default(merge.min_length)
+        {
+            return;
+        }
+        let text = self.raw_code_to_commit(state);
+        if [ENGLISH_SCHEMA, PINYIN_DATA_SCHEMA]
+            .iter()
+            .any(|s| self.blocked_words_in(s).is_some_and(|b| b.contains(&text)))
+        {
+            return;
+        }
+        let code = text.to_ascii_lowercase();
+        let hit = self.english_exact_dict_word(ENGLISH_SCHEMA, &code, &text);
+        let exact = hit.as_ref().filter(|c| c.text == text);
+        if exact.is_none() {
+            if !self.engine_mgr.english_settings().auto_learn.enabled {
+                return;
+            }
+            // 已知单词的新写法有词典依据。只在陌生串有歧义时才问最近的上屏历史。
+            if hit.is_none()
+                && needs_confirmation(
+                    &code,
+                    self.engine_mgr.shuangpin_full_syllable_count(&code).is_some(),
+                    &state.candidates,
+                )
+                && !self
+                    .recent_commits
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&text)
+            {
+                return;
+            }
+        }
+        if !self.accept_english_spelling(ENGLISH_SCHEMA, &code, &text, exact) {
+            return;
+        }
+        // 同一确认在两域各记一次，读端取较强的一份。陌生词第一次不写同码偏好。
+        if let Some(entry) = self.record_freq_only(None, &code, &text, CandidateSource::English)
+            && hit.is_some()
+        {
+            self.remember_choice(&code, &entry);
+        }
+        self.record_freq_only(Some(ENGLISH_SCHEMA), &code, &text, CandidateSource::English);
+    }
+
+    /// 已有词只记使用，新写法和临时词各推进一次。写入失败时不能留下无词可查的词频。
+    fn accept_english_spelling(
+        &self,
+        schema: &str,
+        code: &str,
+        text: &str,
+        exact: Option<&Candidate>,
+    ) -> bool {
+        if exact.is_some_and(|c| !c.meta.is_temp_dict || c.meta.is_user_dict) {
+            return true;
+        }
+        let settings = self.engine_mgr.english_settings();
+        if !settings.auto_learn.enabled {
+            return exact.is_some();
         }
         let Some(store) = self.store.as_ref() else {
-            return;
+            return false;
         };
-        let code = text.to_ascii_lowercase();
-        let target = match self.english_existing(schema, &code, text) {
-            Existing::InDict => return,
-            Existing::SameTemp | Existing::None => text.to_string(),
-            Existing::TempOtherCase(stored) => stored,
-        };
-        // 「屏蔽这个词」优先于自动造词（§8 第 11 条）：用户删过的词再上屏原文不学回来。
-        // 按字面比，不归一大小写（屏蔽 `OK` 不挡 `ok`）。
-        if self
-            .blocked_words_in(schema)
-            .is_some_and(|b| b.contains(text) || b.contains(&target))
-        {
-            debug!("english auto-learn: 已被屏蔽，跳过");
-            return;
-        }
-        match store.learn_temp_word(schema, &code, &target, LEARN_ADD_WEIGHT, 0) {
+        match store.learn_temp_word(schema, code, text, LEARN_ADD_WEIGHT, 0) {
             Ok(count) => {
-                // 日志规范：不带词文本。
                 debug!("english auto-learn: temp word count={count}");
                 self.maybe_evict_temp(store, schema);
-                self.maybe_promote_temp(store, schema, &code, &target, count, promote_count);
+                self.maybe_promote_temp(
+                    store,
+                    schema,
+                    code,
+                    text,
+                    count,
+                    settings.auto_learn.promote_count,
+                );
+                true
             }
-            Err(e) => tracing::warn!("英文自动造词写入失败: {e}"),
+            Err(e) => {
+                warn!("英文自动造词写入失败: {e}");
+                false
+            }
         }
+    }
+
+    /// 英文方案与临时英文的原文出口。编码相同但大小写不同的词互不推进。
+    pub(crate) fn learn_english_raw(&self, schema: &str, text: &str) {
+        if !self.engine_mgr.english_settings().auto_learn.enabled
+            || !learnable(text)
+            || self.learning_suspended()
+            || !self.is_english_data_schema(schema)
+            || self.blocked_words_in(schema).is_some_and(|b| b.contains(text))
+        {
+            return;
+        }
+        let code = text.to_ascii_lowercase();
+        let hit = self.english_exact_dict_word(schema, &code, text);
+        self.accept_english_spelling(schema, &code, text, hit.as_ref().filter(|c| c.text == text));
+    }
+
+    /// 只接管完整输入的原文格或变形格。补全的未输入部分仍按词库原词记账。
+    pub(crate) fn learn_selected_spelling(
+        &self,
+        schema: &str,
+        input: &str,
+        cand: &Candidate,
+    ) -> bool {
+        if !learnable(&cand.text)
+            || !cand.text.eq_ignore_ascii_case(input)
+            || !(crate::english_candidates::is_english_head_candidate(cand, input)
+                || projected_spelling(cand))
+            || !self.engine_mgr.english_settings().auto_learn.enabled
+        {
+            return false;
+        }
+        self.push_commit_history_cand(cand);
+        if !self.learning_suspended()
+            && self.is_english_data_schema(schema)
+            && !self
+                .blocked_words_in(schema)
+                .is_some_and(|b| b.contains(&cand.text))
+        {
+            let code = cand.text.to_ascii_lowercase();
+            let hit = self.english_exact_dict_word(schema, &code, &cand.text);
+            let exact = hit.as_ref().filter(|c| c.text == cand.text);
+            if self.accept_english_spelling(schema, &code, &cand.text, exact) {
+                self.record_freq_only(Some(schema), &code, &cand.text, CandidateSource::English);
+            }
+        }
+        true
     }
 
     /// 临时英文的造词入口：数据归属取临英当下的英文词库方案；候选显示关着（`None`）时英文
@@ -103,36 +208,6 @@ impl Coordinator {
     /// 只认已加载的引擎：英文数据只会经已加载的英文引擎写进来。
     pub(crate) fn is_english_data_schema(&self, schema: &str) -> bool {
         self.engine_mgr.loaded_engine_type(schema) == Some(wind_engine::EngineType::English)
-    }
-
-    /// 查英文库里同码（`code` 小写）的条目，判这次造词该怎么处理。
-    ///
-    /// 不用 `english_head_dict_word`：它在英文调频关着时恒返回 `None`。只问已加载的引擎、
-    /// 不为此去加载：调用点持着 state 锁，冷加载整套英文词库会卡住这次按键；没加载就宁可不造。
-    fn english_existing(&self, schema: &str, code: &str, text: &str) -> Existing {
-        if !self.is_english_data_schema(schema) {
-            return Existing::InDict;
-        }
-        let cands = self
-            .engine_mgr
-            .convert_with(schema, code, EXISTS_LOOKUP_LIMIT)
-            .candidates;
-        let mut out = Existing::None;
-        for c in cands
-            .iter()
-            .filter(|c| c.code.eq_ignore_ascii_case(code))
-            .filter(|c| c.text.eq_ignore_ascii_case(text))
-        {
-            if !c.meta.is_temp_dict || c.meta.is_user_dict {
-                return Existing::InDict;
-            }
-            out = if c.text == text {
-                Existing::SameTemp
-            } else {
-                Existing::TempOtherCase(c.text.clone())
-            };
-        }
-        out
     }
 }
 

@@ -702,12 +702,25 @@ impl Coordinator {
         let Some(store) = &self.store else {
             return;
         };
-        // 双拼混合整词的临时层与英文共享。整词选中只点查该层，不按当前拼音方案写回。
-        let mixed_word = cand.source == wind_candidate::CandidateSource::English
+        // 选中的完整大小写变形已按显示写法造词，不能再给投影前的临时词加一次。
+        if crate::english_learn::projected_spelling(cand)
+            && self.is_english_data_schema(owner)
+            && self.engine_mgr.english_settings().auto_learn.enabled
+        {
+            return;
+        }
+        // 中文里的英文词记两份频次，但临时词只有英文库那一份。
+        let english = cand.source == wind_candidate::CandidateSource::English;
+        let mixed_word = english
             && cand.text.chars().any(wind_engine::encoder::is_han)
             && self.engine_mgr.mixed_input_enabled();
         let target = if mixed_word {
             if !self.engine_mgr.auto_learn_settings().enabled {
+                return;
+            }
+            Some(wind_engine::manager::ENGLISH_SCHEMA.to_owned())
+        } else if english && cand.meta.is_temp_dict && self.engine_mgr.is_pinyin_of(owner) {
+            if !self.engine_mgr.english_settings().auto_learn.enabled {
                 return;
             }
             Some(wind_engine::manager::ENGLISH_SCHEMA.to_owned())
