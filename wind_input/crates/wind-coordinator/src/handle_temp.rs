@@ -1398,13 +1398,17 @@ impl Coordinator {
 
     /// 临英选词的词频记账，与英文方案同一个桶（`ENGLISH_SCHEMA`）。
     ///
-    /// 只记词库来的候选：原文与大小写变形没有码，记进去是读端永远查不中的孤儿键。头部候选
-    /// 按它对应的词库词记（词库那条已被它按字面去重吃掉），见 `english_head_dict_word`。
+    /// 原文格和变形格优先学习实际写法。未开启造词时仍沿用词库原文记账。
     /// 取码前先小写化缓冲，与英文方案同一个键。
     ///
     /// 上屏历史与词频分开，无条件记实际上屏文本：它是 `;` 重复上屏的数据源，要的是用户看见
     /// 的形态（`Translation` 而非 `translation`），不看调频开关与词库来源。
     fn record_temp_english_selection(&self, state: &State, cand: &Candidate) {
+        if self.rt().config.input.temp_english.show_candidates
+            && self.learn_selected_spelling(ENGLISH_SCHEMA, &state.temp_english_buffer, cand)
+        {
+            return;
+        }
         let head_word;
         let freq_cand = if cand.source == CandidateSource::English {
             Some(cand)

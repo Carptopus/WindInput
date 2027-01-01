@@ -356,6 +356,41 @@ fn collision_chinese(text: &str, code: &str) -> Candidate {
     }
 }
 
+#[test]
+fn pinyin_enter_checks_ambiguity_without_treating_partial_matches_as_words() {
+    use crate::english_learn::needs_confirmation;
+
+    assert!(needs_confirmation("qzv", false, &[]));
+    assert!(needs_confirmation("nihao", false, &[]));
+    assert!(needs_confirmation("nihc", true, &[]));
+    let code = "qzxvjkpt";
+    assert!(!needs_confirmation(code, false, &[]));
+    let mut c = collision_chinese("示例", code);
+    c.consumed_length = code.len();
+    assert!(needs_confirmation(code, false, &[c.clone()]));
+    c.is_synthesized = true;
+    assert!(!needs_confirmation(code, false, &[c.clone()]));
+    c.is_synthesized = false;
+    c.consumed_length = 2;
+    assert!(!needs_confirmation(code, false, &[c.clone()]));
+    c.is_direct_aux = true;
+    assert!(needs_confirmation(code, false, &[c]));
+}
+
+#[test]
+fn only_a_complete_projected_spelling_confirms_the_case() {
+    use crate::english_learn::projected_spelling;
+
+    let mut c = collision_english("Qzxvjkpt");
+    c.case_source = Some("qzxvjkpt".into());
+    c.is_exact_code = false;
+    assert!(!projected_spelling(&c));
+    c.is_exact_code = true;
+    assert!(projected_spelling(&c));
+    c.case_source = None;
+    assert!(!projected_spelling(&c));
+}
+
 fn collision_english(text: &str) -> Candidate {
     Candidate {
         code: text.to_ascii_lowercase(),

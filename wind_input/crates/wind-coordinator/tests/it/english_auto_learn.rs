@@ -142,18 +142,16 @@ fn nothing_learned_when_disabled() {
     assert_eq!(temp_count(&store, "wxyzqk"), 0);
 }
 
-/// 词库里已有的词不造（大小写不论），英文调频关着（默认）时也一样判得出。
+/// 已有完全相同的写法不造，英文调频关着时也一样判得出。
 #[test]
 fn dictionary_word_is_not_learned() {
     skip_without_data!();
     let (coord, store) = open("dict", "english", |c| {
         c.schema.english.frequency.enabled = false;
     });
-    for w in ["hello", "Hello"] {
-        type_str(&coord, w);
-        coord.handle_key_event(&key(VK_RETURN, 0));
-        assert_eq!(temp_count(&store, w), 0, "{w} 是词库词，不该造");
-    }
+    type_str(&coord, "hello");
+    coord.handle_key_event(&key(VK_RETURN, 0));
+    assert_eq!(temp_count(&store, "hello"), 0, "已有原词，不该造");
 }
 
 /// 临时英文（五笔下 Shift 起手）：空格选中原文 → 造词，存原形、码小写。
@@ -258,15 +256,15 @@ fn temp_english_prefix_selection_promotes() {
     );
 }
 
-/// 已有临时词 `Wxyzqk`，在英文方案里回车小写 `wxyzqk`：不另造，但给那一条计数。
+/// 相同编码下不同大小写写法的临时词分别计数。
 #[test]
-fn other_case_commit_counts_toward_existing_temp_word() {
+fn other_case_commit_counts_separately() {
     skip_without_data!();
     let (coord, store) = open("case_count", "english", |_| {});
     type_str(&coord, "Wxyzqk");
     coord.handle_key_event(&key(VK_RETURN, 0));
     type_str(&coord, "wxyzqk");
     coord.handle_key_event(&key(VK_RETURN, 0));
-    assert_eq!(temp_count(&store, "wxyzqk"), 0, "不另造小写那条");
-    assert_eq!(temp_count(&store, "Wxyzqk"), 2, "计到已有那条上");
+    assert_eq!(temp_count(&store, "wxyzqk"), 1);
+    assert_eq!(temp_count(&store, "Wxyzqk"), 1);
 }

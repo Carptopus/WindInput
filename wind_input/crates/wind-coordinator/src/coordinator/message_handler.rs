@@ -1904,8 +1904,8 @@ impl MessageHandler for Coordinator {
                         self.notify_ui_hide();
                         return KeyAction::ClearComposition;
                     }
-                    // 与上方 VK_SPACE 空码分支同形，唯一差别是不补英文空格
-                    // （`schema.english.commit_space`）：回车是终结性动作，刻意不对称。
+                    // 数字键越界也会调用 commit_raw_code，只有回车表示确认整串字母。
+                    self.learn_pinyin_english_enter(&state);
                     let text = self.commit_raw_code(&mut state);
                     Self::commit_action(text, true)
                 } else {
